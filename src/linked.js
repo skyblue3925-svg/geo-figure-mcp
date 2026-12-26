@@ -1,3 +1,4 @@
+import { normalizeScope, mapEdition, resolveKoreanMap } from './korea.js';
 import { listRegions } from './maps.js';
 import { CLASS_FILLS } from './scene.js';
 import { climateAnswerEntries, relabelClimateFigure } from './climate-linked.js';
@@ -58,18 +59,10 @@ export function makeLinkedFigure(data, { indicator, within, breaks, top, labels 
 
   const seoulDaytime = data.title === '서울 자치구 상주·주간 인구' && String(data.year) === '2020';
   const period = String(data.year ?? '');
-  const year = Number(period.slice(0, 4));
-  const historical = year > 0 && (year < 2026 || (year === 2026 && period < '202607'));
-  const edition = String(data.mapEdition ?? (historical ? '2025' : '2026'));
-  if (!['2025', '2026'].includes(edition)) throw new Error('한국 지도 판은 2025 또는 2026을 지정하세요.');
-  const scope = within ?? (seoulDaytime ? ['서울'] : undefined);
-  if (scope !== undefined && (!Array.isArray(scope) || !scope.length || new Set(scope).size !== scope.length ||
-      scope.some((province) => !text(province)))) throw new Error('within에는 중복 없이 시·도 이름을 지정하세요.');
+  const edition = mapEdition(data.mapEdition, period);
+  const scope = normalizeScope(within ?? (seoulDaytime ? ['서울'] : undefined));
   const level = scope ? 'sigungu' : 'sido';
-  const available = new Set(listRegions({ level, within: scope, edition }));
-  if (scope?.some((province) => ![...available].some((name) => name.startsWith(province + ' ')))) {
-    throw new Error('within에 해당 지도 판의 시·도 이름을 사용하세요: ' + scope.join(', '));
-  }
+  const available = new Set(listRegions({ level, within: scope, edition, period }));
 
   const regions = [];
   const used = new Set();
@@ -95,7 +88,8 @@ export function makeLinkedFigure(data, { indicator, within, breaks, top, labels 
   if (!regions.length) throw new Error('선택한 지도 범위에서 자료와 일치하는 지역이 없습니다.');
   if (units.size !== 1 || (defaultUnit && !units.has(defaultUnit))) throw new Error('같은 지표에 서로 다른 단위가 사용됐습니다: ' + indicator);
   const [unit] = units;
-  const symbols = checkedLabels({}, labels, used);
+  const focus = [...available].map(full => ({ full, name: full.split(' ').at(-1) }));
+  const symbols = checkedLabels({}, resolveKoreanMap({ labels }, focus).labels, used);
   const plotted = top === undefined ? regions : [...regions].sort((a, b) => b.value - a.value).slice(0, top);
   const chartRegions = plotted.map((r) => r.mapName);
   const partial = available.size > regions.length;
@@ -107,7 +101,7 @@ export function makeLinkedFigure(data, { indicator, within, breaks, top, labels 
   ]));
   const legend = [breaks[0] + ' 미만', ...breaks.slice(1).map((end, i) => breaks[i] + ' 이상 ' + end + ' 미만'), breaks.at(-1) + ' 이상'];
   if (partial) legend.unshift('자료 없음');
-  const map = { region: 'korea', level, within: scope, edition, classes, legend, labels: symbols };
+  const map = { region: 'korea', level, within: scope, edition, period, classes, legend, labels: symbols };
   const chart = {
     type: 'bar',
     categories: categoryLabels(chartRegions, regions, symbols),

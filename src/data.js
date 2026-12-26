@@ -374,12 +374,12 @@ export function bundleData(q) {
   // 지도 이름(mapName) 붙이기: 자료 연도에 맞는 지도 판(2026년 7월 이전 자료 → 2025년 판)과 같은 형식('경기 화성시').
   // 일반구(수원시 장안구 등)·지도에 없는 곳은 null. 행안부식 코드(11101HJG11010)는 앞부분을 떼고 맞춘다.
   const res = Object.values(out);
-  const mapEdition = q.mapEdition || (+String(period).slice(0, 4) >= 2026 && String(period) >= '202607' ? '2026' : +String(period).slice(0, 4) >= 2027 ? '2026' : '2025');
+  const mapEdition = selectEdition(q.mapEdition, period);
   const norm = nc;
   const sidoN = {};
   for (const r of o.rows) { const c = norm(r[1][ri]); if (/^\d{2}$/.test(c)) sidoN[c] = r[2][ri]; }
-  try {
-    const mapList = [...listRegions({ level: 'sido', edition: mapEdition }), ...listRegions({ level: 'sigungu', edition: mapEdition })];
+  {
+    const mapList = [...listRegions({ level: 'sido', edition: mapEdition, period }), ...listRegions({ level: 'sigungu', edition: mapEdition, period })];
     const mapNames = new Set(mapList);
     const SH = [['서울', '서울'], ['부산', '부산'], ['대구', '대구'], ['인천', '인천'], ['광주', '광주'], ['대전', '대전'], ['울산', '울산'], ['세종', '세종'], ['경기', '경기'], ['강원', '강원'], ['충청북', '충북'], ['충북', '충북'], ['충청남', '충남'], ['충남', '충남'], ['전북', '전북'], ['전라북', '전북'], ['전남광주', '전남광주'], ['전라남', '전남'], ['전남', '전남'], ['경상북', '경북'], ['경북', '경북'], ['경상남', '경남'], ['경남', '경남'], ['제주', '제주']];
     const shortOf = (nm) => (SH.find(([k]) => String(nm).startsWith(k)) || [])[1] || null;
@@ -394,25 +394,32 @@ export function bundleData(q) {
       if (!m) { const same = mapList.filter((x) => x.endsWith(` ${base}`)); if (same.length === 1) m = same[0]; } // 소속이 바뀐 곳(군위군 등)
       r.mapName = m;
     }
-  } catch {}
+  }
   // 시·도 소속과 중복 지명이 확정된 뒤 출력할 지역만 고른다.
-  const regionNames = new Set(q.regions);
-  const provinces = new Set(q.within);
+  const regionNames = new Set(q.regions?.map(koreanName));
+  const provinces = new Set(normalizeScope(q.within));
+  const matchedNames = new Map();
   const matchedRegions = new Set();
   const matchedProvinces = new Set();
   const selected = res.filter(({ name, mapName }) => {
     const province = mapName?.includes(' ') ? mapName.split(' ', 1)[0] : null;
     if (provinces.size && !provinces.has(province)) return false;
     matchedProvinces.add(province);
-    const matches = [mapName, name].filter((key) => regionNames.has(key));
-    matches.forEach((key) => matchedRegions.add(key));
+    const matches = [mapName, name, mapName?.split(' ').at(-1)].filter((key) => regionNames.has(key));
+    for (const key of matches) {
+      if (mapName && matchedNames.has(key) && matchedNames.get(key) !== mapName)
+        throw new Error(key + '의 시·도를 지정하세요. 예: ' + mapName);
+      if (mapName) matchedNames.set(key, mapName);
+      matchedRegions.add(key);
+    }
     return !regionNames.size || matches.length > 0;
   });
   const missing = [...provinces].filter((name) => !matchedProvinces.has(name))
     .concat([...regionNames].filter((name) => !matchedRegions.has(name)));
   if (missing.length) throw new Error('선택한 표·기간·분류에 없는 지역: ' + missing.join(', '));
-  return { title: o.title, unit: o.units, cite: o.cite, sourceUrl: o.sourceUrl, year: period, fixed, rows: selected, mapEdition, note: `내장 KOSIS 자료(받은 날 ${o.retrieved}). 고정한 분류: ${JSON.stringify(fixed)}. 지도에는 mapName 과 map.edition='${mapEdition}' 을 쓴다(일반구는 null — 시 합계 행을 쓴다)` };
+  return { title: o.title, unit: o.units, cite: o.cite, sourceUrl: o.sourceUrl, year: period, fixed, rows: selected, mapEdition, note: `내장 KOSIS 자료(받은 날 ${o.retrieved}). 고정한 분류: ${JSON.stringify(fixed)}. 지도에는 mapName 과 map.period='${period}', map.edition='${mapEdition}' 을 쓴다(일반구는 null — 시 합계 행을 쓴다)` };
 }
 
 // 지도 지역 이름(시·도 짧은 이름, '시도 시군구') — 내장 자료와 이름 맞추기용
+import { normalizeScope, koreanName, mapEdition as selectEdition } from './korea.js';
 import { listRegions } from './maps.js';

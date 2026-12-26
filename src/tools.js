@@ -55,7 +55,7 @@ const INSTRUCTIONS = [
   '행정구역 판은 자료 연도에 맞춘다. 정답표는 로컬 파일 마지막 장 또는 원격 응답에 둔다.',
   '내장 한국 통계 지도+막대는 find_data(asReference:true) → preview_figures(linked) → make_figures(previewId). 시안 기호는 preview_figures(edit)로 바꾼다.',
   '5지선다는 check_regional_question 또는 check_climate_question에 previewId, choices, responseMode:"compact"를 보내 검산한다. 선지별 근거는 get_question_review(questionId)로 조회한다.',
-  '국가별 색이나 건수 경고는 check_figure(previewId)로 본다. 순서·기호 변경 후에는 이전 questionId를 previousQuestionId로 보내 새 시안을 검산한다.',
+  '그림 검산 경고는 check_figure(previewId)로 본다. 순서·기호 변경 후에는 이전 questionId를 previousQuestionId로 보내 새 시안을 검산한다.',
   '확인한 시안의 문항 여러 개는 check_questions_batch로 검산해 학생용 HWPX를 한 번에 저장한다.',
   '검산 후 같은 previewId와 questionId로 학생용 HWPX를 만든다. 교사용 원자료 CSV도 필요하면 questionPack:true, responseMode:"compact"로 두 파일을 함께 받는다.',
   '기후는 find_data(asReference:true), preview_figures(climate:{dataId})를 쓴다. 원자료 표는 요청 시에만 get_source_table(previewId,audience)로 본다.',
@@ -270,6 +270,7 @@ server.tool('list_regions', '지도에 쓸 수 있는 지역 이름 목록(한�
   level: z.enum(['sido', 'sigungu']).default('sido'),
   within: z.array(z.string()).optional().describe("시·군·구 목록을 이 시·도 안으로 좁힌다. 예: ['경기']"),
   edition: z.enum(['2025', '2026']).optional().describe('한국 지도 판'),
+  period: z.coerce.string().optional().describe('기준 연월 YYYY 또는 YYYYMM. 202307 전에는 경북 군위군'),
   query: z.string().optional().describe('찾을 지역 이름의 일부'),
 }, wrap(({ query, ...args }) => {
   const term = query?.trim().toLowerCase();
@@ -311,10 +312,10 @@ server.tool('get_source_table', '같은 시안의 그림에 사용한 자료표�
   return sourceTable(spec, audience);
 }));
 
-server.tool('check_figure', '시안의 국가별 색·무늬와 건수 자료를 검산한다. 기존 이미지에 대해서는 판독한 관측값을 전달한다.', {
+server.tool('check_figure', '시안의 행정구역·기호·범례, 색·무늬, 건수, 결측값, 구성비 및 막대 축을 검산한다. 기존 이미지에 대해서는 판독한 관측값을 전달한다.', {
   previewId: z.string().optional(),
   figures: figureSpecs.optional(),
-  observations: auditObservations.optional().describe('PNG에서 확인한 fills(entity,where,fill), counts(where,value)'),
+  observations: auditObservations.optional().describe('PNG에서 판독한 fills, counts. 시간순 누적 건수는 cumulativeCounts:true'),
 }, wrap(({ previewId, figures, observations }) => {
   if ([previewId, figures, observations].filter(v => v !== undefined).length !== 1) {
     throw new Error('previewId, figures, observations 중 하나를 지정하세요.');
@@ -578,17 +579,17 @@ map:
   points:[{ lon, lat, label:'A' }],       // 점 + 기호 (도시·기후 지점)
   flows:[{ from:'경기', to:'서울', value:120 }], // 흐름 화살표(굵기 = 값)
   graticule:20,                          // 세계지도 위·경도선 간격(도). 생략하면 자동, 0이면 선과 눈금 모두 숨김
-  scaleBar:true|false, edition:'2026'|'2025' }
-- 시·군·구 이름은 '서울 종로구'처럼 '시·도 짧은이름 + 이름'. 필요할 때 list_regions에 query와 edition으로 확인.
+  scaleBar:true|false, edition:'2026'|'2025', period:'2020' }
+- 시·군·구 이름은 '서울 종로구'처럼 '시·도 짧은이름 + 이름'. 동명 지역은 시·도를 명시. 자료 기준 period(YYYY 또는 YYYYMM)를 지도와 list_regions에 함께 지정.
 `,
   chart: `
 chart: type = ${Object.keys(CHARTS).join(' | ')} | profile | landform
-- bar/stacked: { categories:[…], series:[{name, values:[…]}], unit:'(%)', valueLabels:'none'|'last'|'all', width, height }
-- scatter/bubble: { points:[{label:'A', x, y, size?}], xLabel, yLabel, sizeLabel }
+- bar/stacked: { categories:[…], series:[{name, values:[…]}], unit:'(%)', valueLabels:'none'|'last'|'all', max?, percent?, cumulative?, width, height }
+- scatter/bubble: { points:[{label:'A', x, y, size?}], xLabel, yLabel, sizeLabel, countAxis?, cumulative? }
 - climate: { stations:[{label:'(가)', temp:[12], precip:[12]}], tRange:[-10,30], pRange:[0,300] }
 - deviation: { categories, series:[{name, values}], base:'기준 이름', unit }
 - pyramid: { groups:['0~4',…], male:[%], female:[%], unit:'%' }
-- triangle: { points:[{label, a, b, c}], names:['1차','2차','3차'], unit:'%' }
+- triangle: { points:[{label, a, b, c}], names:['1차','2차','3차'], unit:'%' } // 각 점의 a+b+c=100
 `,
   terrain: `- profile(지형 단면, 실제 표고): { from:[위도,경도], to:[위도,경도], labels:[{km, label:'A'}], vex } — 또는 points:[[km,m]…]
 - landform(교과서식 모식도): { preset, labels:{ 부분이름:'A' } } — preset 과 부분: ${Object.entries(LANDFORM_PRESETS).map(([k, v]) => `${k}(${v.title}: ${v.parts.join('·')})`).join(' / ')}

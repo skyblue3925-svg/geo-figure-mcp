@@ -35,36 +35,85 @@ function yAxis(x, y0, y1, ticks, scale, st, unit, side = 'l') {
   return S.group(side === 'l' ? '세로축' : '오른쪽 세로축', it);
 }
 
-// 막대 / 누적 막대 (세로). spec: { categories, series:[{name, values}], stacked, unit, max, valueLabels: 'none'|'last'|'all', percent }
+export function chartNumber(raw) {
+  if (typeof raw !== 'number' && !(typeof raw === 'string' && raw.trim())) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : null;
+}
+
+export function barChartData(spec) {
+  const stacked = spec.type === 'stacked' || (spec.type !== 'deviation' && spec.stacked === true);
+  const limit = chartNumber(spec.max);
+  const unit = String(spec.unit ?? '').trim();
+  const percent = stacked && (spec.percent === true ||
+    (spec.percent !== false && limit === 100 && ['%', '(%)', '（%）'].includes(unit)));
+  const values = (spec.categories ?? []).map((_, i) => (spec.series ?? []).map(s => chartNumber(s.values?.[i])));
+  let min = 0, max = 0;
+  for (const row of values) {
+    if (stacked && row.includes(null)) continue;
+    let cumulative = 0;
+    for (const value of row) {
+      if (value === null) continue;
+      cumulative = stacked ? cumulative + value : value;
+      min = Math.min(min, cumulative);
+      max = Math.max(max, cumulative);
+    }
+  }
+  return { stacked, percent, limit, values, min, max };
+}
+
+export function isFullPercent(total) {
+  return Math.abs(total - 100) <= 1e-8;
+}
+
+export function triangleData(point) {
+  const raw = point.values ?? [point.a, point.b, point.c];
+  const components = Array.isArray(raw) ? Array.from(raw, chartNumber) : [];
+  const numeric = components.length === 3 && components.every(value => value !== null);
+  const total = numeric ? components.reduce((sum, value) => sum + value, 0) : null;
+  const valid = numeric && components.every(value => value >= 0 && value <= 100) && isFullPercent(total);
+  return { components, total, valid };
+}
+
+// 막대 / 누적 막대 (세로). max는 지정한 축 상한, percent는 전체 구성비를 뜻한다.
 export function barChart(spec, st = DEFAULT_STYLE) {
   const W = spec.width || st.width, H = spec.height || 52;
   const L = 11, T = spec.series.length > 1 ? 9 : 5, B = 7, R = 2;
   const cats = spec.categories, n = cats.length, ns = spec.series.length;
-  const tot = cats.map((_, i) => spec.series.reduce((a, s) => a + (+s.values[i] || 0), 0));
-  const vmax = spec.max ?? (spec.stacked ? Math.max(...tot) : Math.max(...spec.series.flatMap((s) => s.values.map(Number))));
-  const vmin = Math.min(0, ...spec.series.flatMap((s) => s.values.map(Number)));
-  const ticks = niceTicks(vmin, vmax, 5);
+  const { stacked, percent, limit, values, min, max } = barChartData(spec);
+  const ticks = niceTicks(min, Math.max(max, limit ?? 0, percent ? 100 : 0), 5);
   const y0 = T, y1 = H - B, sc = (v) => y1 - ((v - ticks[0]) / (ticks.at(-1) - ticks[0])) * (y1 - y0);
   const items = [yAxis(L, y1, y0, ticks, sc, st, spec.unit)];
   items.push(S.line([[L, sc(0)], [W - R, sc(0)]], { stroke: st.line, name: '가로축' }));
-  const band = (W - R - L) / n, bw = spec.stacked ? band * 0.5 : (band * 0.7) / ns;
+  const band = (W - R - L) / n, bw = stacked ? band * 0.5 : (band * 0.7) / ns;
+  const missing = (x) => S.text(x, sc(0) - 1.8, '—', { size: st.small - 0.5, box: true, name: '결측값' });
   cats.forEach((c, i) => {
     const bars = [];
+    const left = L + band * i;
     let acc = 0;
-    spec.series.forEach((s, k) => {
-      const v = +s.values[i] || 0, fill = s.fill || SERIES_FILLS[k % SERIES_FILLS.length];
-      const x = spec.stacked ? L + band * i + (band - bw) / 2 : L + band * i + band * 0.15 + bw * k;
-      const a = spec.stacked ? acc : 0, b = a + v;
-      acc = b;
-      const top = sc(Math.max(a, b)), bot = sc(Math.min(a, b));
-      bars.push(S.rect(x, top, bw, bot - top, { fill, stroke: 0.2, name: `${c} ${s.name}` }));
-      const show = spec.valueLabels === 'all' || (spec.valueLabels === 'last' && k === ns - 1);
-      if (show && (!spec.stacked || bot - top >= 3.2)) bars.push(S.text(x + bw / 2, spec.stacked ? (top + bot) / 2 : top - 1.8, barNumber.format(v), { size: st.small - 0.5, box: spec.stacked, name: '값' }));
-    });
-    bars.push(S.text(L + band * i + band / 2, y1 + 3.2, c, { size: st.small, name: `항목 ${c}` }));
-    items.push(S.group(`막대 ${c}`, bars));
+    if (stacked && values[i].includes(null)) {
+      bars.push(missing(left + band / 2));
+    } else {
+      spec.series.forEach((s, k) => {
+        const v = values[i][k], fill = s.fill || SERIES_FILLS[k % SERIES_FILLS.length];
+        const x = stacked ? left + (band - bw) / 2 : left + band * 0.15 + bw * k;
+        if (v === null) {
+          bars.push(missing(x + bw / 2));
+          return;
+        }
+        const a = stacked ? acc : 0, b = a + v;
+        acc = b;
+        const top = sc(Math.max(a, b)), bot = sc(Math.min(a, b));
+        bars.push(S.rect(x, top, bw, bot - top, { fill, stroke: 0.2, name: c + ' ' + s.name }));
+        const show = spec.valueLabels === 'all' || (spec.valueLabels === 'last' && k === ns - 1);
+        if (show && (!stacked || bot - top >= 3.2)) bars.push(S.text(x + bw / 2, stacked ? (top + bot) / 2 : top - 1.8, barNumber.format(v), { size: st.small - 0.5, box: stacked, name: '값' }));
+      });
+    }
+    bars.push(S.text(left + band / 2, y1 + 3.2, c, { size: st.small, name: '항목 ' + c }));
+    items.push(S.group('막대 ' + c, bars));
   });
   if (ns > 1) items.push(legend(spec.series, L, 2.5, st));
+  if (values.some(row => row.includes(null))) items.push(S.text(L, H, '—: 자료 없음', { size: st.small, anchor: 'l', name: '결측 안내' }));
   return items;
 }
 
@@ -159,7 +208,7 @@ export function pyramidChart(spec, st = DEFAULT_STYLE) {
 // 삼각 그래프. spec: { points:[{label,a,b,c}], names:[a,b,c] } — a 아래왼쪽, b 위, c 아래오른쪽 꼭짓점 (합 100)
 export function triangleChart(spec, st = DEFAULT_STYLE) {
   const s = spec.side || 55, h = (s * Math.sqrt(3)) / 2, ox = 22, oy = 6;
-  const P = (a, b, c) => { const t = a + b + c; return [ox + s * (c / t) + s * 0.5 * (b / t), oy + h - h * (b / t)]; };
+  const P = (_a, b, c) => [ox + s * (c / 100) + s * 0.5 * (b / 100), oy + h - h * (b / 100)];
   const items = [S.poly([[P(100, 0, 0), P(0, 100, 0), P(0, 0, 100)]], { stroke: st.line, name: '삼각형' })];
   const grid = [];
   for (let k = 20; k < 100; k += 20) {
@@ -184,7 +233,12 @@ export function triangleChart(spec, st = DEFAULT_STYLE) {
   items.push(S.text(mb[0], mb[1] + 6, `← ${na}(${u})`, { size: st.small, name: `축 ${na}` }));
   items.push(S.text(ml[0] - 7, ml[1], `${nb}(${u}) ↑`, { size: st.small, anchor: 'r', name: `축 ${nb}` }));
   items.push(S.text(mr[0] + 7, mr[1], `↓ ${nc}(${u})`, { size: st.small, anchor: 'l', name: `축 ${nc}` }));
-  spec.points.forEach((p) => { const [va, vb, vc] = p.values || [p.a, p.b, p.c]; const [x, y] = P(+va, +vb, +vc); items.push(S.group(`점 ${p.label}`, [S.dot(x, y, 0.9), S.text(x + 1.6, y - 1.6, p.label, { size: st.size, bold: true, anchor: 'l' })])); });
+  spec.points.forEach((p) => {
+    const { components, valid } = triangleData(p);
+    if (!valid) return;
+    const [x, y] = P(...components);
+    items.push(S.group('점 ' + p.label, [S.dot(x, y, 0.9), S.text(x + 1.6, y - 1.6, p.label, { size: st.size, bold: true, anchor: 'l' })]));
+  });
   return items;
 }
 

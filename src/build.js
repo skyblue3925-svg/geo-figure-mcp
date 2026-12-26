@@ -26,7 +26,7 @@ async function part(p, st, cites) {
   }
   if (p.map) {
     // 경계 자료의 출처 표시 의무(SGIS 공공누리 1유형 → vuski/admdongkor CC BY 4.0, Natural Earth)
-    cites.add(p.map.region === 'korea' ? '지도: 통계청 SGIS(vuski/admdongkor 가공, CC BY 4.0)' : '지도: Natural Earth');
+    cites.add((p.map.region ?? 'korea') === 'korea' ? '지도: 통계청 SGIS(vuski/admdongkor 가공, CC BY 4.0)' : '지도: Natural Earth');
     return makeMap(p.map, st);
   }
   if (p.chart?.type === 'profile') {
