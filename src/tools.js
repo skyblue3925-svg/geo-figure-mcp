@@ -265,7 +265,7 @@ server.tool('kosis_items', 'KOSIS 통계표의 항목(itmId)·분류(objL1…)·
 
 if (!remote) server.tool('set_kosis_key', 'KOSIS 인증키를 이 컴퓨터 사용자 폴더에 저장한다(kosis.kr/openapi 에서 무료 발급).', { key: z.string() }, wrap((a) => setKosisKey(a.key)));
 
-server.tool('list_regions', '지도에 쓸 수 있는 지역 이름 목록(한국 시·도, 시·군·구, 세계 국가 영문명).', {
+server.tool('list_regions', '지도 지역 이름 목록(한국 시·도, 시·군·구, 세계 국가·지역 영문명).', {
   region: z.enum(['korea', 'world']).default('korea'),
   level: z.enum(['sido', 'sigungu']).default('sido'),
   within: z.array(z.string()).optional().describe("시·군·구 목록을 이 시·도 안으로 좁힌다. 예: ['경기']"),
@@ -571,7 +571,7 @@ const SPEC_INTRO = `
 const SPEC_SECTIONS = {
   map: `
 map:
-{ region:'korea'|'world', level:'sido'|'sigungu', within:['서울'], bbox:[서경,남위,동경,북위], detail:'high'|'mid'|'low', width:mm,
+{ region:'korea'|'world', level:'sido'|'sigungu', within:['서울'], bbox:[서쪽경도,남쪽위도,동쪽경도,북쪽위도], detail:'high'|'mid'|'low', width:mm,
   classes:{ '경북':1, '서울 종로구':3 }   // 단계 번호 0~5 (흰색→빗금→연회색→격자→회색→진회색)
   legend:['90 미만','90~110', …],        // classes 단계 순서대로
   labels:{ '경북':'A' },                  // 지역 한가운데에 기호
@@ -580,6 +580,7 @@ map:
   flows:[{ from:'경기', to:'서울', value:120 }], // 흐름 화살표(굵기 = 값)
   graticule:20,                          // 세계지도 위·경도선 간격(도). 생략하면 자동, 0이면 선과 눈금 모두 숨김
   scaleBar:true|false, edition:'2026'|'2025', period:'2020' }
+- 세계지도는 list_regions의 영문명 또는 유일한 숫자 코드를 쓴다. 범위 밖은 거절하며 180°를 넘는 피지 범위는 [170,-24,-170,-12]. 작은 섬·밀집 기호는 자동 확대·지시선을 쓴다.
 - 시·군·구 이름은 '서울 종로구'처럼 '시·도 짧은이름 + 이름'. 동명 지역은 시·도를 명시. 자료 기준 period(YYYY 또는 YYYYMM)를 지도와 list_regions에 함께 지정.
 `,
   chart: `

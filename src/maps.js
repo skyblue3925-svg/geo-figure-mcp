@@ -1,10 +1,11 @@
 // 지도 → 장면 도형. 경계는 통계청 SGIS(한국)·Natural Earth(세계) 자료를 계산해 다각형으로 넣는다.
 import { focusRegions, mapEdition, koreanPeriod, normalizeScope, resolveKoreanMap, mapError } from './korea.js';
 import fs from 'node:fs';
-import { geoArea, geoMercator, geoEquirectangular, geoPath, geoDistance, geoGraticule } from 'd3-geo';
+import { resolveWorldMap, worldFrame, worldLetters, insetPlans, checkWorldOutput } from './world.js';
+import { geoContains, geoArea, geoMercator, geoPath, geoDistance, geoGraticule } from 'd3-geo';
 import { feature, merge } from 'topojson-client';
 import { presimplify, simplify, quantile } from 'topojson-simplify';
-import { S, CLASS_FILLS, DEFAULT_STYLE, textWidth, labelShape, LABEL_STYLES } from './scene.js';
+import { shift, bounds, S, CLASS_FILLS, DEFAULT_STYLE, textWidth, labelShape, LABEL_STYLES } from './scene.js';
 
 const DATA = new URL('../data/', import.meta.url);
 const cache = {};
@@ -111,9 +112,20 @@ function regionsFromTopology(t, level) {
   for (const g of obj.geometries) { const k = g.properties.short; if (!by.has(k)) by.set(k, []); by.get(k).push(g); }
   return [...by].map(([k, gs]) => ({ name: k, sido: k, full: k, geo: { type: 'Feature', properties: { name: k }, geometry: merge(t, gs) } }));
 }
-function worldFeatures(detail, wide) {
-  const t = topo(wide ? 'countries-110m.json' : 'countries-50m.json', wide ? 'high' : detail);
-  return feature(t, t.objects.countries).features.map((f) => ({ name: f.properties.name, full: f.properties.name, id: f.id, geo: f }));
+// Use one unmodified topology for the whole panel, including all shared borders.
+function worldFeatures(wide) {
+  const file = wide ? 'countries-110m.json' : 'countries-50m.json';
+  const key = 'features|' + file;
+  if (!cache[key]) {
+    const t = load(file);
+    cache[key] = feature(t, t.objects.countries).features.map(geo => {
+      const name = geo.properties.name;
+      const size = geoArea(geo);
+      if (!(size > 0 && size < 2 * Math.PI)) mapError('invalidMapGeometry', name + '의 경계 방향이나 면적이 잘못되었습니다.');
+      return { name, full:name, id:geo.id, geo };
+    });
+  }
+  return cache[key];
 }
 
 export function listRegions({ region = 'korea', level = 'sido', within, edition, period } = {}) {
@@ -121,7 +133,7 @@ export function listRegions({ region = 'korea', level = 'sido', within, edition,
     const features = koreaFeatures(level, 'high', mapEdition(edition, period), period);
     return focusRegions(features, normalizeScope(within)).map(f => f.full);
   }
-  return worldFeatures('low', true).map((f) => f.name).sort();
+  return worldFeatures(false).map((f) => f.name).sort();
 }
 
 function checkMapKeys(spec) {
@@ -148,20 +160,22 @@ export function makeMap(spec, st) {
   return renderMap(spec, st).items;
 }
 
-export function renderMap(spec, st = DEFAULT_STYLE) {
+export function renderMap(spec, st = DEFAULT_STYLE, inset = false) {
   const LS = LABEL_STYLES.includes(spec.labelStyle) ? spec.labelStyle : (spec.labelBox ? 'box' : 'halo');
-  const W = spec.width ?? st.width;
+  let W = spec.width ?? st.width;
   let detail = spec.detail || 'mid';
   if (!['low', 'mid', 'high'].includes(detail)) mapError('invalidMapDetail', '지도 정밀도를 확인하세요.');
   if (spec.bbox != null) {
     const box = spec.bbox;
     if (!Array.isArray(box) || box.length !== 4 || !box.every(Number.isFinite) ||
-        box[0] >= box[2] || box[1] >= box[3] || box[1] < -90 || box[3] > 90)
+        (spec.region !== 'world' && box[0] >= box[2]) || box[1] >= box[3] || box[1] < -90 || box[3] > 90)
       mapError('invalidMapBounds', '지도 범위는 [서경, 남위, 동경, 북위] 순으로 지정하세요.');
   }
   if (!['world', 'korea'].includes(spec.region ?? 'korea')) mapError('invalidMapRegion', '지도는 korea 또는 world로 지정하세요.');
   const isKorea = (spec.region ?? 'korea') === 'korea';
-  let feats, focus;
+  let H0 = spec.height ?? W * 1.1;
+  if (![W, H0].every(n => Number.isFinite(n) && n > 0)) mapError('invalidMapBounds', '지도 크기를 확인하세요.');
+  let feats, focus, frame;
   if (isKorea) {
     spec = { ...spec, edition: mapEdition(spec.edition, spec.period), within: normalizeScope(spec.within) };
     if (spec.within || spec.bbox) detail = 'original';
@@ -169,22 +183,25 @@ export function renderMap(spec, st = DEFAULT_STYLE) {
     focus = focusRegions(feats, spec.within);
     spec = resolveKoreanMap(spec, focus);
   } else {
-    const wide = !spec.bbox || spec.bbox[2] - spec.bbox[0] > 150;
-    feats = worldFeatures(detail, wide);
+    spec = resolveWorldMap(spec, worldFeatures(false));
+    frame = worldFrame(spec.bbox, W, H0);
+    W = frame.width;
+    H0 = frame.height;
+    const targets = [...Object.keys(spec.classes ?? {}), ...Object.keys(spec.labels ?? {}),
+      ...(spec.flows ?? []).flatMap(f => [f.from, f.to])];
+    const wide = !spec.bbox && targets.every(n => worldFeatures(true).some(f => f.full === n));
+    feats = worldFeatures(wide);
     focus = feats;
   }
   checkMapKeys(spec);
-  const find = (n) => feats.find((f) => f.full === n || f.name === n || f.id === n) || (() => { throw new Error(`지도에 없는 지역: ${n}. 비슷한 이름: ${feats.map((f) => f.full).filter((x) => [...String(n)].some((c) => x.includes(c))).slice(0, 8).join(', ') || '없음'} (지도 판: ${spec.edition || '2026'}년 — 2026년 판은 전남·광주가 '전남광주', 2025년 판은 따로)`); })();
-  const proj = isKorea ? geoMercator() : geoEquirectangular();
-  const H0 = spec.height ?? W * 1.1;
-  if (![W, H0].every(n => Number.isFinite(n) && n > 0)) mapError('invalidMapBounds', '지도 크기를 확인하세요.');
-  if (spec.bbox) {
+  const proj = frame?.proj ?? geoMercator();
+  if (isKorea && spec.bbox) {
     const [a, b, c, d] = spec.bbox;
     proj.fitExtent([[0, 0], [W, H0]], { type: 'Polygon', coordinates: [[[a, b], [a, d], [c, d], [c, b], [a, b]]] });
-  } else proj.fitExtent([[0, 0], [W, H0]], { type: 'FeatureCollection', features: focus.map((f) => f.geo) });
+  } else if (isKorea) proj.fitExtent([[0, 0], [W, H0]], { type: 'FeatureCollection', features: focus.map((f) => f.geo) });
   // 실제 높이: 초점 지역 범위에 맞춰 자른다
   const pth = geoPath(proj);
-  const fb = spec.bbox ? [[0, 0], [W, H0]] : pth.bounds({ type: 'FeatureCollection', features: focus.map((f) => f.geo) });
+  const fb = frame || spec.bbox ? [[0, 0], [W, H0]] : pth.bounds({ type: 'FeatureCollection', features: focus.map((f) => f.geo) });
   const H = Math.min(H0, fb[1][1] + 1);
   if (![proj.scale(), ...proj.translate(), H].every(Number.isFinite) || H <= 0) mapError('invalidMapBounds', '지도의 투영 좌표가 유효하지 않습니다.');
   proj.clipExtent([[0, 0], [W, H]]);
@@ -192,30 +209,31 @@ export function renderMap(spec, st = DEFAULT_STYLE) {
 
   const items = [];
 
-  // 단계 구분에 지도에 없는 이름이 있으면 조용히 빠지지 않게 알린다
-  if (spec.classes) {
-    const bad = Object.keys(spec.classes).filter((n) => !feats.some((f) => f.full === n || f.name === n || f.id === n));
-    if (bad.length) throw new Error(`단계 구분(classes)에 지도에 없는 지역 ${bad.length}곳: ${bad.slice(0, 10).join(', ')}. 내장 자료의 mapName 을 쓰거나 list_regions 로 이름을 확인하세요. (일반구는 시로 합쳐 그린다)`);
-  }
-  const areas = [], labels = [];
+  const areas = [], labels = [], visible = new Map();
   const inFocus = new Set(focus);
   for (const f of feats) {
     const rs = rings(path, f.geo);
     if (!rs.length) continue;
-    const ci = spec.classes?.[f.full] ?? spec.classes?.[f.id];
+    visible.set(f.full, { f, rs });
+    const ci = spec.classes?.[f.full];
     const fill = ci != null ? CLASS_FILLS[ci] : { k: 'solid', gray: '#FFFFFF' };
-    areas.push(S.poly(rs, { fill, stroke: inFocus.has(f) ? 0.2 : 0.12, name: f.full }));
+    const shape = S.poly(rs, { fill, stroke: inFocus.has(f) ? 0.2 : 0.12, name: f.full });
+    if (!isKorea) shape.worldArea = true;
+    areas.push(shape);
   }
-  if (isKorea) {
-    const visible = new Set(areas.map(a => a.name));
-    if (!focus.some(f => visible.has(f.full))) mapError('invalidMapBounds', '선택한 행정구역이 지도에 없습니다.');
-    for (const name of Object.keys(spec.classes ?? {})) {
-      if (!visible.has(name)) mapError('missingMapRegion', name + '의 색칠 영역이 지도 밖입니다.');
-    }
+  if (isKorea && !focus.some(f => visible.has(f.full))) mapError('invalidMapBounds', '선택한 행정구역이 지도에 없습니다.');
+  for (const name of Object.keys(spec.classes ?? {})) {
+    if (!visible.has(name)) mapError('missingMapRegion', name + '의 색칠 영역이 지도 밖입니다. 범위를 넓히세요.');
+  }
+  // HWPX polygons cannot carry holes. Paint the containing country first.
+  if (!isKorea) {
+    const sizes = new Map(areas.map(a => [a, Math.max(...a.rings.map(r => Math.abs(area(r))))]));
+    areas.sort((a,b) => sizes.get(b) - sizes.get(a));
   }
   items.push(S.group(isKorea ? '행정 구역' : '국가', areas));
   if (!isKorea && spec.graticule !== 0) {
-    const step = spec.graticule || (!spec.bbox || spec.bbox[2] - spec.bbox[0] > 150 ? 30 : 10);
+    const step = spec.graticule ?? (frame.span > 150 ? 30 : 10);
+    if (!(Number.isFinite(step) && step >= 0.1 && step <= 180)) mapError('invalidMapGrid', '경위선 간격을 확인하세요.');
     items.push(worldGrid(path, step, st));
   }
   const isSigungu = spec.level === 'sigungu';
@@ -235,43 +253,75 @@ export function renderMap(spec, st = DEFAULT_STYLE) {
     });
     items.push(S.group('시·도 경계', [...context, ...outlines]));
   }
-  for (const [n, lab] of Object.entries(spec.labels || {})) {
-    const f = find(n);
-    const rs = rings(path, f.geo);
-    if (!rs.length) mapError('missingMapLabel', n + ' 기호가 지도 밖입니다.');
-    const [x, y] = polylabel(rs);
-    labels.push(labelShape(x, y, lab, { size: st.size + 1, bold: true }, LS));
+  const anchors = new Map();
+  function anchor(name) {
+    if (anchors.has(name)) return anchors.get(name);
+    const region = visible.get(name);
+    if (!region) mapError('missingMapLabel', name + ' 기호가 지도 밖입니다.');
+    const { f, rs } = region;
+    const xy = polylabel(rs);
+    if (!isKorea && !geoContains(f.geo,proj.invert(xy)))
+      mapError('invalidMapAnchor', name + '의 기호가 원본 국경 밖입니다. 범위를 넓히세요.');
+    const entry = {name, xy, lab:spec.labels?.[name], area:Math.max(...rs.map(r => Math.abs(area(r)))),
+      clearance: Math.min(...rs.map(r => segDist(xy,r)))};
+    anchors.set(name,entry);
+    return entry;
+  }
+  const entries = Object.keys(spec.labels ?? {}).map(anchor);
+  const whole = isKorea ? !spec.within : frame.span > 60;
+  const scale = (spec.scaleBar ?? !whole) ? scaleBar(proj,W,H,st) : null;
+  const legend = spec.legend?.length ? (spec.within || spec.bbox ? rowLegend(spec.legend,H,st) : classLegend(spec.legend,W,H,st)) : null;
+  const plans = [];
+  if (isKorea) {
+    for (const {xy,lab} of entries) labels.push(labelShape(...xy,lab,{size:st.size+1,bold:true},LS));
+  } else if (!inset) {
+    for (const n of Object.keys(spec.classes ?? {})) {
+      if (!anchors.has(n) && visible.get(n).rs.every(r=>Math.abs(area(r))<0.65)) anchor(n);
+    }
+    plans.push(...insetPlans([...anchors.values()],proj,W));
   }
   // 지점 기호: 서로 겹치면 오른쪽 위 → 오른쪽 아래 → 왼쪽 위 → 왼쪽 아래 → 위 → 아래 순으로 비켜 놓는다
   const placed = [];
   const pts = (spec.points || []).map((p) => ({ p, xy: proj([p.lon, p.lat]) })).filter((x) => x.xy);
   for (const { p, xy: [x, y] } of pts) {
-    if (![p.lon, p.lat, x, y].every(Number.isFinite) || Math.abs(p.lat) > 90 || Math.abs(p.lon) > 180 || (isKorea && (x < 0 || x > W || y < 0 || y > H)))
+    if (![p.lon, p.lat, x, y].every(Number.isFinite) || Math.abs(p.lat) > 90 || Math.abs(p.lon) > 180 || x < -1e-7 || x > W+1e-7 || y < -1e-7 || y > H+1e-7)
       mapError('invalidMapPoint', '지도 범위를 벗어나거나 잘못된 지점 ' + (p.label ?? p.name ?? ''));
   }
   const dots = pts.map(({ xy }) => [xy[0] - 1, xy[1] - 1, xy[0] + 1, xy[1] + 1]);
-  const hit = (b) => [...placed, ...dots].some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
+  if (!isKorea) {
+    const occupied = [scale,legend].filter(Boolean).map(item=>{
+      const {x,y,w,h}=bounds([item]);
+      return [x,y,x+w,y+h];
+    });
+    const enlarged = new Set(plans.flatMap(p=>p.g));
+    const result = worldLetters(entries.filter(e=>!enlarged.has(e)),W,H,st.size+1,LS,[...dots,...occupied]);
+    labels.push(...result.items);
+    placed.push(...result.used.slice(dots.length));
+  }
   for (const { p, xy } of pts) {
     const g = [S.dot(xy[0], xy[1], 0.8, { name: '점' })];
     if (p.label) {
       const w = textWidth(p.label, st.size + 1) + 1.2, h = (st.size + 1) * 0.3528 * 1.3;
       const tries = [[1.3, -1.6, 'l'], [1.3, 1.8, 'l'], [-1.3, -1.6, 'r'], [-1.3, 1.8, 'r'], [0, -2.8, 'c'], [0, 3, 'c'], [2.6, -3.2, 'l'], [-2.6, 3.4, 'r']];
-      let pick = tries[0];
+      let pick = null;
       for (const t of tries) {
         const x0 = t[2] === 'l' ? xy[0] + t[0] : t[2] === 'r' ? xy[0] + t[0] - w : xy[0] - w / 2, y0 = xy[1] + t[1] - h / 2;
         const box = [x0, y0, x0 + w, y0 + h];
         const ownDot = [xy[0] - 1, xy[1] - 1, xy[0] + 1, xy[1] + 1];
         const others = [...placed, ...dots.filter((d) => d.join() !== ownDot.join())];
+        if (!isKorea && (x0 < 0 || y0 < 0 || x0+w > W || y0+h > H)) continue;
         if (!others.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1])) { pick = t; placed.push(box); break; }
         if (t === tries.at(-1)) placed.push(box);
       }
+      if (!pick && !isKorea) mapError('crowdedMapLabels', '지점 기호 ' + p.label + '의 공간이 부족합니다. 범위를 조정하세요.');
+      pick ??= tries[0];
       g.push(labelShape(xy[0] + pick[0], xy[1] + pick[1], p.label, { size: st.size + 1, bold: true, anchor: pick[2] }, LS));
     }
     labels.push(S.group(`지점 ${p.label || p.name || ''}`, g));
   }
   if (spec.flows?.length) {
     const vmax = Math.max(...spec.flows.map((f) => +f.value));
-    const pt = (n) => { const f = find(n); return polylabel(rings(path, f.geo)); };
+    const pt = n => anchor(n).xy;
     const arrows = spec.flows.map((fl) => {
       const [a, b] = [pt(fl.from), pt(fl.to)];
       const dx = b[0] - a[0], dy = b[1] - a[1], d = Math.hypot(dx, dy), k = Math.min(2.5, d * 0.2) / d;
@@ -281,10 +331,29 @@ export function renderMap(spec, st = DEFAULT_STYLE) {
     items.push(S.group('흐름 화살표', arrows));
   }
   items.push(S.group('기호', labels));
-  // 축척: 전도(세계·대륙·우리나라 전체)가 아니면 넣는다 (교육청 지리 문항 지침)
-  const whole = isKorea ? !spec.within : !spec.bbox || spec.bbox[2] - spec.bbox[0] > 60;
-  if (spec.scaleBar ?? !whole) items.push(scaleBar(proj, W, H, st));
-  if (spec.legend?.length) items.push(spec.within || spec.bbox ? rowLegend(spec.legend, H, st) : classLegend(spec.legend, W, H, st));
+  if (scale) items.push(scale);
+  if (legend) items.push(legend);
+  if (plans.length) {
+    const columns = Math.max(1,Math.min(plans.length,Math.floor(W/42)));
+    const cell = Math.min(76,W/columns);
+    const top = H + (legend && spec.bbox ? 12 : 7);
+    for (const [i,{g,x,y,radius,bbox}] of plans.entries()) {
+      const title = plans.length === 1 ? '확대' : '확대 ' + (i+1);
+      const panel = renderMap({region:'world',width:cell-3,height:(cell-3)*0.8,bbox,
+        classes:Object.fromEntries(g.filter(e=>spec.classes?.[e.name]!=null).map(e=>[e.name,spec.classes[e.name]])),
+        labels:Object.fromEntries(g.filter(e=>e.lab).map(e=>[e.name,e.lab])),
+        graticule:0,scaleBar:false,labelStyle:LS},st,true);
+      const left = (W-cell*columns)/2 + (i%columns)*cell + 1.5;
+      const row = top + Math.floor(i/columns)*(cell*0.8+8);
+      const width=cell-3, height=width*0.8;
+      const r = Math.max(radius,1.5);
+      items.push(S.rect(x-r*1.25,y-r,r*2.5,r*2,{stroke:0.3,name:title+' 위치'}));
+      if(plans.length>1) items.push(S.text(x,y-r-1.7,String(i+1),{size:st.small,halo:true}));
+      items.push(S.group(title,[S.text(left+width/2,row-2.5,title,{size:st.small}),
+        ...shift(panel.items,left,row),S.rect(left,row,width,height,{stroke:0.25,name:'확대도 테두리'})]));
+    }
+  }
+  if (!isKorea) checkWorldOutput(spec, items);
   return { spec, items };
 }
 

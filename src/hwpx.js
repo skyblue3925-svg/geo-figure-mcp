@@ -100,11 +100,13 @@ export function buildHwpx(figs, opts = {}) {
   const rectPts = (w, h) => `<hc:pt0 x="0" y="0"/><hc:pt1 x="${u(w)}" y="0"/><hc:pt2 x="${u(w)}" y="${u(h)}"/><hc:pt3 x="0" y="${u(h)}"/>`;
 
   const objs = []; // 평평하게 편 개체 XML
-  function polygon(ring, fill, stroke, name) {
+  function polygon(ring, fill, stroke, name, worldArea) {
     const xs = ring.map((p) => p[0]), ys = ring.map((p) => p[1]);
     const x0 = Math.min(...xs), y0 = Math.min(...ys), w = Math.max(...xs) - x0, h = Math.max(...ys) - y0;
     if (w < 0.05 && h < 0.05) return '';
-    const r0 = simplifyLine(ring, 0.02), r = [...r0, r0[0]];
+    // Keep shared world borders identical on both sides. A second independent
+    // simplification here used to collapse small filled polygons after preview.
+    const r0 = worldArea ? ring : simplifyLine(ring, 0.02), r = [...r0, r0[0]];
     if (r0.length < 3) return '';
     return head('polygon', x0, y0, w, h) + lineShape(stroke) + fillBrush(fill) + shadow + r.map(([x, y]) => `<hc:pt x="${u(x - x0)}" y="${u(y - y0)}"/>`).join('') + `</hp:polygon>`;
   }
@@ -131,7 +133,7 @@ export function buildHwpx(figs, opts = {}) {
     return out;
   }
   function emit(it) {
-    if (it.t === 'poly') return it.rings.filter((r, i) => !it.rings.some((o, j) => j !== i && ringArea(o) > ringArea(r) && inside(r[0], o))).forEach((r) => objs.push(polygon(r, it.fill, it.stroke, it.name)));
+    if (it.t === 'poly') return it.rings.filter((r, i) => !it.rings.some((o, j) => j !== i && ringArea(o) > ringArea(r) && inside(r[0], o))).forEach((r) => objs.push(polygon(r, it.fill, it.stroke, it.name, it.worldArea)));
     if (it.t === 'line') {
       const pts = it.keepVertices ? it.pts : simplifyLine(it.pts);
       for (let i = 1; i < pts.length; i++) objs.push(seg(pts[i - 1], pts[i], { ...it, arrow: it.arrow && i === pts.length - 1 }));
