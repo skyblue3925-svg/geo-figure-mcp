@@ -3,10 +3,9 @@ import { tableAppendix } from './hwpx-table.js';
 // 글꼴은 한글 기본 글꼴(함초롬)을 기본으로 써서 어느 PC 에서도 바뀌지 않게 한다.
 import fs from 'node:fs';
 import { zipSync, strToU8 } from 'fflate';
-import { DEFAULT_STYLE, flattenShapes, shift } from './scene.js';
-// 한글 글꼴(함초롬) 폭 어림 — 잘리지 않게 넉넉히
-const textWidth = (str, size) => [...String(str)].reduce((w, ch) => w + (/[ㄱ-힣一-鿿]/.test(ch) ? 1 : /[ ]/.test(ch) ? 0.4 : 0.62), 0) * size * 0.3528;
-
+import { DEFAULT_STYLE } from './scene.js';
+import { hwpLayout, hwpTextWidth as textWidth } from './hwp-layout.js';
+import { verifyHwpx } from './output-audit.js';
 const TPL = new URL('../templates/hwpx/', import.meta.url);
 const read = (p) => fs.readFileSync(new URL(p, TPL), 'utf8');
 const MM = 283.465;
@@ -14,26 +13,6 @@ const u = (mm) => Math.round(mm * MM);
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const HATCH = { slash: 'SLASH', backslash: 'BACK_SLASH', cross: 'CROSS', diagcross: 'CROSS_DIAGONAL', horz: 'HORIZONTAL', vert: 'VERTICAL' };
 const PAGE_W = 59528, PAGE_H = 84186, ML = u(20), MT = u(15);
-
-// 꺾은선 점 줄이기(거의 일직선인 점 제거) — 한글 선 개체 수를 줄인다
-function simplifyLine(pts, tol = 0.05) {
-  if (pts.length < 3) return pts;
-  const keep = new Array(pts.length).fill(false); keep[0] = keep[pts.length - 1] = true;
-  const st = [[0, pts.length - 1]];
-  while (st.length) {
-    const [a, b] = st.pop();
-    let m = -1, md = tol;
-    for (let i = a + 1; i < b; i++) {
-      const [x, y] = pts[i], [x1, y1] = pts[a], [x2, y2] = pts[b];
-      const d = Math.abs((y2 - y1) * x - (x2 - x1) * y + x2 * y1 - y2 * x1) / (Math.hypot(x2 - x1, y2 - y1) || 1);
-      if (d > md) { md = d; m = i; }
-    }
-    if (m > 0) { keep[m] = true; st.push([a, m], [m, b]); }
-  }
-  return pts.filter((_, i) => keep[i]);
-}
-const ringArea = (r) => Math.abs(r.reduce((a, p, i) => { const q = r[(i + 1) % r.length]; return a + p[0] * q[1] - q[0] * p[1]; }, 0) / 2);
-function inside([x, y], r) { let c = false; for (let i = 0, j = r.length - 1; i < r.length; j = i++) { const [xi, yi] = r[i], [xj, yj] = r[j]; if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c; } return c; }
 
 export function buildHwpx(figs, opts = {}) {
   const style = { ...DEFAULT_STYLE, ...(opts.style || {}) };
@@ -88,77 +67,36 @@ export function buildHwpx(figs, opts = {}) {
   };
   const shadow = '<hp:shadow type="NONE" color="#B2B2B2" offsetX="0" offsetY="0" alpha="0"/>';
   // All exported shape offsets are relative to the outer figure.
-  let ext = null;
   const childMatrices = (`<hc:scaMatrix ${I}/><hc:rotMatrix ${I}/>`).repeat(2);
-  const grow = (X, Y, W, H) => { ext = ext ? [Math.min(ext[0], X), Math.min(ext[1], Y), Math.max(ext[2], X + W), Math.max(ext[3], Y + H)] : [X, Y, X + W, Y + H]; };
   const headU = (tag, Xa, Ya, W, H, extra = '') => {
-    grow(Xa, Ya, W, H);
     const X = Xa, Y = Ya;
     return `<hp:${tag} id="0" zOrder="0" numberingType="NONE" textWrap="IN_FRONT_OF_TEXT" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="1" instid="${next()}"${extra}><hp:offset x="${X}" y="${Y}"/><hp:orgSz width="${W}" height="${H}"/><hp:curSz width="0" height="0"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="${Math.round(W / 2)}" centerY="${Math.round(H / 2)}" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="${X}" e4="0" e5="1" e6="${Y}"/>${childMatrices}</hp:renderingInfo>`;
   };
-  const head = (tag, x, y, w, h, extra = '') => headU(tag, u(x), u(y), Math.max(u(w), 1), Math.max(u(h), 1), extra);
-  const rectPts = (w, h) => `<hc:pt0 x="0" y="0"/><hc:pt1 x="${u(w)}" y="0"/><hc:pt2 x="${u(w)}" y="${u(h)}"/><hc:pt3 x="0" y="${u(h)}"/>`;
-
-  const objs = []; // 평평하게 편 개체 XML
-  function polygon(ring, fill, stroke, name, worldArea) {
-    const xs = ring.map((p) => p[0]), ys = ring.map((p) => p[1]);
-    const x0 = Math.min(...xs), y0 = Math.min(...ys), w = Math.max(...xs) - x0, h = Math.max(...ys) - y0;
-    if (w < 0.05 && h < 0.05) return '';
-    // Keep shared world borders identical on both sides. A second independent
-    // simplification here used to collapse small filled polygons after preview.
-    const r0 = worldArea ? ring : simplifyLine(ring, 0.02), r = [...r0, r0[0]];
-    if (r0.length < 3) return '';
-    return head('polygon', x0, y0, w, h) + lineShape(stroke) + fillBrush(fill) + shadow + r.map(([x, y]) => `<hc:pt x="${u(x - x0)}" y="${u(y - y0)}"/>`).join('') + `</hp:polygon>`;
-  }
-  function seg(a, b, o) {
-    const x0 = Math.min(a[0], b[0]), y0 = Math.min(a[1], b[1]), w = Math.abs(a[0] - b[0]), h = Math.abs(a[1] - b[1]);
-    return head('line', x0, y0, w, h, ' isReverseHV="0"') + lineShape(o.stroke, o) + shadow + `<hc:startPt x="${u(a[0] - x0)}" y="${u(a[1] - y0)}"/><hc:endPt x="${u(b[0] - x0)}" y="${u(b[1] - y0)}"/></hp:line>`;
-  }
-  function text(it) {
-    // 한글은 글상자 밖으로 넘친 글자를 잘라 낸다 → 왼·오른쪽 정렬도 '추정 글자 가운데'에 놓고 가운데 정렬로 넉넉한 상자를 쓴다
-    const est = textWidth(it.str, it.size) * 0.92;
-    const cx = it.anchor === 'l' ? it.x + est / 2 : it.anchor === 'r' ? it.x - est / 2 : it.x;
-    const w = textWidth(it.str, it.size) * 1.3 + 3, h = it.size * 0.3528 * 1.45;
-    const x = cx - w / 2;
-    const y = it.v === 't' ? it.y : it.v === 'b' ? it.y - h : it.y - h / 2;
-    const align = 'CENTER';
-    let bx = x, bw = w;
-    const body = `<hp:p id="0" paraPrIDRef="${paraPr(align)}" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="${charPr(it.size, it.bold, style.font, it.color || '#000000')}"><hp:t>${esc(it.str)}</hp:t></hp:run></hp:p>`;
-    const out = head('rect', bx, y, bw, h, ' ratio="0"') + lineShape(0) + (it.box ? fillBrush({ k: 'solid', gray: '#FFFFFF' }) : '') + shadow + `<hp:drawText lastWidth="${u(bw)}" name="" editable="0"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">${body}</hp:subList><hp:textMargin left="0" right="0" top="0" bottom="0"/></hp:drawText>` + rectPts(bw, h) + '</hp:rect>';
-    if (it.box || it.halo) {
-      // 흰 바탕 상자는 글자 크기에 맞게 좁힌다
-      const tw = textWidth(it.str, it.size) + 1.6, nx = it.anchor === 'l' ? it.x - 0.3 : it.anchor === 'r' ? it.x - tw + 0.3 : it.x - tw / 2;
-      return head('rect', nx, y, tw, h, ' ratio="0"') + lineShape(0) + fillBrush({ k: 'solid', gray: '#FFFFFF' }) + shadow + `<hp:drawText lastWidth="${u(tw)}" name="" editable="0"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">${body.replace(`paraPrIDRef="${paraPr(align)}"`, `paraPrIDRef="${paraPr('CENTER')}"`)}</hp:subList><hp:textMargin left="0" right="0" top="0" bottom="0"/></hp:drawText>` + rectPts(tw, h) + '</hp:rect>';
+  function emit({ item: it, points, x, y, X, Y, W, H }) {
+    const head = (tag, extra) => headU(tag, X, Y, W, H, extra);
+    const pt = (tag, p) => `<hc:${tag} x="${u(p[0]-x)}" y="${u(p[1]-y)}"/>`;
+    if (it.t === 'poly') {
+      return head('polygon') + lineShape(it.stroke) + fillBrush(it.fill) + shadow +
+        points.map(p => pt('pt', p)).join('') + pt('pt', points[0]) + '</hp:polygon>';
     }
-    return out;
-  }
-  function emit(it) {
-    if (it.t === 'poly') return it.rings.filter((r, i) => !it.rings.some((o, j) => j !== i && ringArea(o) > ringArea(r) && inside(r[0], o))).forEach((r) => objs.push(polygon(r, it.fill, it.stroke, it.name, it.worldArea)));
     if (it.t === 'line') {
-      const pts = it.keepVertices ? it.pts : simplifyLine(it.pts);
-      for (let i = 1; i < pts.length; i++) objs.push(seg(pts[i - 1], pts[i], { ...it, arrow: it.arrow && i === pts.length - 1 }));
-      return;
+      return head('line', ' isReverseHV="0"') + lineShape(it.stroke, it) + shadow +
+        pt('startPt', points[0]) + pt('endPt', points[1]) + '</hp:line>';
     }
-    if (it.t === 'rect' || it.t === 'ellipse') {
-      return objs.push(head('rect', it.x, it.y, it.w, it.h, ` ratio="${it.t === 'ellipse' ? 50 : 0}"`) + lineShape(it.stroke) + fillBrush(it.fill) + shadow + rectPts(it.w, it.h) + '</hp:rect>');
-    }
-    if (it.t === 'text') objs.push(text(it));
+    const rect = head('rect', ` ratio="${it.t === 'ellipse' ? 50 : 0}"`);
+    const corners = `<hc:pt0 x="0" y="0"/><hc:pt1 x="${W}" y="0"/><hc:pt2 x="${W}" y="${H}"/><hc:pt3 x="0" y="${H}"/>`;
+    if (it.t !== 'text') return rect + lineShape(it.stroke) + fillBrush(it.fill) + shadow + corners + '</hp:rect>';
+    const bg = it.box || it.halo ? fillBrush({ k: 'solid', gray: '#FFFFFF' }) : '';
+    const body = `<hp:p id="0" paraPrIDRef="${paraPr('CENTER')}" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="${charPr(it.size, it.bold, style.font, it.color || '#000000')}"><hp:t>${esc(it.str)}</hp:t></hp:run></hp:p>`;
+    return rect + lineShape(0) + bg + shadow + `<hp:drawText lastWidth="${W}" name="" editable="0"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">${body}</hp:subList><hp:textMargin left="0" right="0" top="0" bottom="0"/></hp:drawText>` + corners + '</hp:rect>';
   }
 
   const P = (inner, pp, pageBreak = false) => `<hp:p id="0" paraPrIDRef="${pp}" styleIDRef="0" pageBreak="${Number(pageBreak)}" columnBreak="0" merged="0">${inner}</hp:p>`;
   const cTitle = charPr(10, true), cBody = charPr(10, false);
+  const layouts = figs.map(hwpLayout);
   const drawings = figs.map((f, k) => {
-    // 개체가 묶음 밖으로 나가면 한글이 묶음을 줄여 버린다 → 실제 범위를 재고, 음수면 옮겨서 다시 만든다
-    const items = flattenShapes(f.items);
-    objs.length = 0; ext = null;
-    items.forEach(emit);
-    if (ext[0] < 0 || ext[1] < 0) {
-      const dx = Math.max(0, -ext[0]) / MM, dy = Math.max(0, -ext[1]) / MM;
-      objs.length = 0; ext = null;
-      shift(items, dx, dy).forEach(emit);
-    }
-    const W = Math.max(u(f.w), ext[2]), H = Math.max(u(f.h), ext[3]);
-    const cont = `<hp:container id="${next()}" zOrder="${k}" numberingType="PICTURE" textWrap="IN_FRONT_OF_TEXT" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="${next()}"><hp:offset x="0" y="0"/><hp:orgSz width="${W}" height="${H}"/><hp:curSz width="0" height="0"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="${Math.round(W / 2)}" centerY="${Math.round(H / 2)}" rotateimage="1"/><hp:renderingInfo><hc:transMatrix ${I}/><hc:scaMatrix ${I}/><hc:rotMatrix ${I}/></hp:renderingInfo>${objs.join('')}<hp:sz width="${W}" widthRelTo="ABSOLUTE" height="${H}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="0" affectLSpacing="0" flowWithText="1" allowOverlap="1" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="0" bottom="${u(4)}"/><hp:shapeComment>${esc(f.title || '그림')}</hp:shapeComment></hp:container>`;
+    const { objects, W, H } = layouts[k];
+    const cont = `<hp:container id="${next()}" zOrder="${k}" numberingType="PICTURE" textWrap="IN_FRONT_OF_TEXT" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="${next()}"><hp:offset x="0" y="0"/><hp:orgSz width="${W}" height="${H}"/><hp:curSz width="0" height="0"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="${Math.round(W / 2)}" centerY="${Math.round(H / 2)}" rotateimage="1"/><hp:renderingInfo><hc:transMatrix ${I}/><hc:scaMatrix ${I}/><hc:rotMatrix ${I}/></hp:renderingInfo>${objects.map(emit).join('')}<hp:sz width="${W}" widthRelTo="ABSOLUTE" height="${H}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="0" affectLSpacing="0" flowWithText="1" allowOverlap="1" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="0" bottom="${u(4)}"/><hp:shapeComment>${esc(f.title || '그림')}</hp:shapeComment></hp:container>`;
     return { f, cont, W, H };
   });
 
@@ -217,7 +155,9 @@ export function buildHwpx(figs, opts = {}) {
     'META-INF/container.rdf': strToU8(read('META-INF/container.rdf')),
     'Preview/PrvText.txt': strToU8(figs.map((f) => f.title).join('\n')),
   };
-  return zipSync(files, { level: 6 });
+  const bytes = zipSync(files, { level: 6 });
+  verifyHwpx(bytes, figs, opts, layouts);
+  return bytes;
 }
 
 function secPr(landscape) {

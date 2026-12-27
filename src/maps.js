@@ -156,6 +156,16 @@ function checkMapKeys(spec) {
 // spec: { region:'korea'|'world', level, within:['경기'], bbox:[lon0,lat0,lon1,lat1], detail,
 //         classes:{지역: 단계번호}, legend:[단계 라벨], labels:{지역:'A'}, points:[{label,lon,lat,name?}],
 //         flows:[{from,to,value}], graticule: 10, width }
+// 같은 요청 안에서 검산과 배치가 같은 투영·정규화 결과를 사용한다.
+// 다른 요청이나 스타일로 넘기지 않는다. 배치할 때 shift는 원본을 수정하지 않는다.
+export function requestMaps(style) {
+  const cache = new WeakMap();
+  return spec => {
+    if (!cache.has(spec)) cache.set(spec, renderMap(spec, style));
+    return cache.get(spec);
+  };
+}
+
 export function makeMap(spec, st) {
   return renderMap(spec, st).items;
 }
@@ -219,6 +229,7 @@ export function renderMap(spec, st = DEFAULT_STYLE, inset = false) {
     const fill = ci != null ? CLASS_FILLS[ci] : { k: 'solid', gray: '#FFFFFF' };
     const shape = S.poly(rs, { fill, stroke: inFocus.has(f) ? 0.2 : 0.12, name: f.full });
     if (!isKorea) shape.worldArea = true;
+    if (ci != null || spec.labels?.[f.full]) shape.requiredArea = true;
     areas.push(shape);
   }
   if (isKorea && !focus.some(f => visible.has(f.full))) mapError('invalidMapBounds', '선택한 행정구역이 지도에 없습니다.');

@@ -1,4 +1,5 @@
 // 장면 → PPTX. 모든 도형은 PowerPoint 도형(자유형·사각형·타원·글상자)으로 들어가고 묶음(그룹)으로 묶인다.
+import { verifyPptx } from './output-audit.js';
 import { zipSync, strToU8 } from 'fflate';
 import { textWidth, DEFAULT_STYLE, bounds, flattenShapes, shift } from './scene.js';
 
@@ -75,7 +76,9 @@ export function buildPptx(figs, opts = {}) {
     const body = lines.map((l, i) => shape({ t: 'text', x: M, y: M + i * 5, str: l, size: i ? 9 : 11, bold: i === 0, anchor: 'l', v: 't', name: '정답표' })).join('');
     slides.push(slideXml(body));
   }
-  return zipSync(pptxParts(slides, e(W), e(Math.max(H, (opts.keyText ? opts.keyText.split('\n').length * 5 + 2 * M : 0)))), { level: 6 });
+  const bytes = zipSync(pptxParts(slides, e(W), e(Math.max(H, (opts.keyText ? opts.keyText.split('\n').length * 5 + 2 * M : 0)))), { level: 6 });
+  verifyPptx(bytes, figs, opts);
+  return bytes;
 }
 
 const NS = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';

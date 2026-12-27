@@ -26,7 +26,7 @@ function fillCode(fill) {
   return fill.k === 'hatch' ? 'hatch:' + (fill.p || 'slash') + ':' + color : fill.k + ':' + color;
 }
 
-export function auditFigureData(figures, observations = {}) {
+export function auditFigureData(figures, observations = {}, project = renderMap) {
   const issues = [];
   const auditFills = entries => {
     const byEntity = new Map();
@@ -72,7 +72,7 @@ export function auditFigureData(figures, observations = {}) {
           if (period && !map.period && koreanPeriod(period) < 202307 &&
               (!map.within || map.within.some(v => /대구|경북|경상북/.test(v))))
             mapError('invalidMapPeriod', '군위군 편입 이전 자료입니다. 연결 지도를 다시 생성하세요.');
-          map = renderMap(map).spec;
+          map = project(map).spec;
         } catch (error) {
           issues.push({ code: error.code || 'invalidMap', where: location, message: error.message });
         }
@@ -142,8 +142,8 @@ export function auditFigureData(figures, observations = {}) {
   return { issueCount: issues.length, issues };
 }
 
-export function requireCleanFigureData(figures) {
-  const { issueCount, issues } = auditFigureData(figures);
+export function requireCleanFigureData(figures, project) {
+  const { issueCount, issues } = auditFigureData(figures, {}, project);
   if (!issueCount) return;
   const description = issues.slice(0, 4).map(issue => {
     switch (issue.code) {

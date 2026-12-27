@@ -10,7 +10,7 @@ import { makeLinkedFigure, makeClimateFigure, relabelFigure, figureAnswerKey } f
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { SOURCES, findData, transform, round, assignLabels, suggestRegions, examSpots, kosisSearch, kosisItems, setKosisKey, bundleList, withKosisKey } from './data.js';
-import { listRegions } from './maps.js';
+import { listRegions, requestMaps } from './maps.js';
 import { makeFigure, exportFigures, loadStyle, saveStyle } from './build.js';
 import { buildHwpx } from './hwpx.js';
 import { renderPng } from './svg.js';
@@ -428,12 +428,13 @@ server.tool('make_figures', '그림 명세로 PPTX·HWPX 파일을 만든다. �
     throw new Error('figures 또는 previewId를 보내세요. labelStyle은 지도 명세 안에 지정할 수 있습니다.');
   }
   if (remote && figures.length > 12) throw new Error('한 번에 그림은 12장까지 만들 수 있습니다.');
-  requireCleanFigureData(figures);
-  const safe = String(a.name || '지리자료').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60);
   st ??= { ...loadStyle(), ...style };
+  const project = requestMaps(st);
+  requireCleanFigureData(figures, project);
+  const safe = String(a.name || '지리자료').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60);
   if (a.questionPack) {
     if (remote && !publish) throw new Error('원격 파일 게시 설정을 확인하세요.');
-    const pack = saveQuestionPack({ figure: figures[0], drawing: await makeFigure(figures[0], st), question,
+    const pack = saveQuestionPack({ figure: figures[0], drawing: await makeFigure(figures[0], st, project), question,
       style: st, name: safe.replace(/\.{2,}/g, '_'), outDir: a.outDir || OUT, publish: remote ? publish : null });
     if (a.responseMode === 'compact') return pack;
     return { ...pack, files: [pack.studentHwpx, pack.teacherCsv], ...(remote ? { expires: publish.keepText } : {}) };
@@ -446,7 +447,7 @@ server.tool('make_figures', '그림 명세로 PPTX·HWPX 파일을 만든다. �
   const figs = [];
   const documentFormats = a.formats.filter(format => format !== 'csv');
   if (documentFormats.length) {
-    for (const f of figures) figs.push(await makeFigure(f, st));
+    for (const f of figures) figs.push(await makeFigure(f, st, project));
   }
   const suffix = audience === 'teacher' ? '교사용' : '학생용';
   const docName = a.appendTable || a.audience ? safe + '_' + suffix : safe;
@@ -515,8 +516,9 @@ server.tool('preview_figures', '파일을 만들기 전 PNG 시안을 보여 준
     const list = savedIndex !== undefined ? [caption(figures[savedIndex], savedIndex)] : compareIndex >= 0
       ? Object.entries(LABEL_NAMES).map(([label, cap]) => ({ cap, spec: withLabelStyle(figures[compareIndex], label) }))
       : figures.slice(0, 6).map(caption);
+    const project = requestMaps(st);
     for (const { cap, spec } of list) {
-      const fig = await makeFigure(spec, st);
+      const fig = await makeFigure(spec, st, project);
       content.push({ type: 'text', text: cap }, { type: 'image', mimeType: 'image/png', data: Buffer.from(renderPng(fig, { width: 800 })).toString('base64') });
     }
     let how = compareIndex >= 0 ? '기호 ①~④ 중 하나를 고르세요(halo·plain·box·circle).' : '교사 확인 후 파일을 만드세요.';
@@ -534,7 +536,7 @@ server.tool('preview_figures', '파일을 만들기 전 PNG 시안을 보여 준
     } else {
       how += ' make_figures에 figures를 보내세요.';
     }
-    const audit = auditFigureData(figures);
+    const audit = auditFigureData(figures, {}, project);
     if (audit.issueCount) content.push({ type: 'text', text: '시안 검산 오류 ' + audit.issueCount + '건 · check_figure로 확인하세요.' });
     content.push({ type: 'text', text: how });
     return { content };

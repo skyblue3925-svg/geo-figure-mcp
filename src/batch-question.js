@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
+import { requestMaps } from './maps.js';
 import { makeFigure } from './build.js';
 import { auditFigureData } from './figure-audit.js';
 import { buildHwpx } from './hwpx.js';
@@ -48,7 +49,8 @@ export async function exportCheckedBatch(items, { references, outDir, publish })
         if (ref?.figures.length !== 1 || ref.compareIndex >= 0) {
           throw new Error('그림이 한 개인 일반 시안의 유효한 ID가 필요합니다.');
         }
-        preview = { figure: ref.figures[0], style: ref.st, audit: auditFigureData(ref.figures) };
+        const project = requestMaps(ref.st);
+        preview = { figure: ref.figures[0], style: ref.st, project, audit: auditFigureData(ref.figures, {}, project) };
         figures.set(item.previewId, preview);
       }
       let type = questionTypes[item.kind];
@@ -83,7 +85,7 @@ export async function exportCheckedBatch(items, { references, outDir, publish })
     }
     const { preview, question, name } = item;
     try {
-      preview.drawing ??= await makeFigure(preview.figure, preview.style);
+      preview.drawing ??= await makeFigure(preview.figure, preview.style, preview.project);
       ready.push({ name, data: buildHwpx([preview.drawing], { style: preview.style, question }) });
     } catch (error) {
       throw new Error(name + ' 저장 준비 실패 · ' + error.message);

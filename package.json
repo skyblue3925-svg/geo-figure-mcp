@@ -1,6 +1,6 @@
 {
   "name": "geo-figure-mcp",
-  "version": "0.2.14",
+  "version": "0.2.15",
   "description": "지리 시험용 지도·그래프를 도형 하나하나 고칠 수 있는 PPTX·HWPX로 만드는 MCP 서버",
   "author": "barkhan",
   "mcpName": "io.github.skyblue3925-svg/geo-figure-mcp",
@@ -21,7 +21,8 @@
     "examples": "node examples/run.js",
     "start:remote": "node src/http.js",
     "demo": "node examples/demo.js",
-    "test": "node tests/smoke.js && node tests/admin-map.js && node tests/world-map.js && node tests/climate-worldbank.js && node tests/linked.js && node tests/references.js && node tests/remote-workflow.js && node tests/source-workflow.js && node tests/paired-daytime.js && node tests/teacher-pack.js && node tests/readability-regional.js && node tests/figure-audit.js"
+    "test": "node tests/smoke.js && node tests/admin-map.js && node tests/world-map.js && node tests/climate-worldbank.js && node tests/linked.js && node tests/references.js && node tests/remote-workflow.js && node tests/source-workflow.js && node tests/paired-daytime.js && node tests/teacher-pack.js && node tests/readability-regional.js && node tests/figure-audit.js && node tests/output-audit.js",
+    "test:native": "python -X utf8 tests/native-output.py"
   },
   "keywords": [
     "mcp",
@@ -51,6 +52,7 @@
     "d3-geo": "^3.1.2",
     "fflate": "^0.8.3",
     "pngjs": "^7.0.0",
+    "saxes": "^6.0.0",
     "topojson-client": "^3.1.0",
     "topojson-simplify": "^3.0.3",
     "zod": "^4.6.7"

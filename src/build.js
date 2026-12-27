@@ -18,7 +18,7 @@ export function saveStyle(patch) {
   return s;
 }
 
-async function part(p, st, cites) {
+async function part(p, st, cites, project) {
   if (p.map?.type === 'contour') {
     const grid = p.map.grid || await fetchGrid(p.map.bbox, p.map.resolution || 60);
     cites.add(DEM_CITE);
@@ -27,7 +27,7 @@ async function part(p, st, cites) {
   if (p.map) {
     // 경계 자료의 출처 표시 의무(SGIS 공공누리 1유형 → vuski/admdongkor CC BY 4.0, Natural Earth)
     cites.add((p.map.region ?? 'korea') === 'korea' ? '지도: 통계청 SGIS(vuski/admdongkor 가공, CC BY 4.0)' : '지도: Natural Earth');
-    return makeMap(p.map, st);
+    return project ? project(p.map).items : makeMap(p.map, st);
   }
   if (p.chart?.type === 'profile') {
     const points = p.chart.points || await fetchProfile(p.chart.from, p.chart.to, p.chart.samples || 120);
@@ -41,7 +41,7 @@ async function part(p, st, cites) {
 }
 
 // spec: { title, parts:[{ caption:'(가)', map:{...} | chart:{type,...} }], layout:'row'|'column', source, notes:[] }
-export async function makeFigure(spec, st = loadStyle()) {
+export async function makeFigure(spec, st = loadStyle(), project) {
   const cites = new Set();
   const parts = spec.parts || [spec];
   const placed = [];
@@ -49,7 +49,7 @@ export async function makeFigure(spec, st = loadStyle()) {
   const gap = 6;
   const row = (spec.layout || (parts.length > 1 ? 'row' : 'column')) === 'row';
   for (const p of parts) {
-    let items = await part(p, st, cites);
+    let items = await part(p, st, cites, project);
     const b = bounds(items);
     items = shift(items, -b.x, -b.y + (p.caption ? 5 : 0));
     if (p.caption) items.unshift(S.text(b.w / 2, 1.8, p.caption, { size: st.size, name: '자료 이름' }));
@@ -65,9 +65,11 @@ export async function makeFigure(spec, st = loadStyle()) {
 
 export function exportFigures(figs, { outDir, name = '지리자료', formats = ['pptx', 'hwpx'], answerKey, style, tables, question } = {}) {
   const st = style || loadStyle();
+  const pending = [];
+  const options = { style: st, keyText: answerKey };
+  if (formats.includes('pptx')) pending.push([path.join(outDir, name + '.pptx'), buildPptx(figs, options)]);
+  if (formats.includes('hwpx')) pending.push([path.join(outDir, name + '.hwpx'), buildHwpx(figs, { ...options, tables, question })]);
   fs.mkdirSync(outDir, { recursive: true });
-  const files = [];
-  if (formats.includes('pptx')) { const f = path.join(outDir, `${name}.pptx`); fs.writeFileSync(f, buildPptx(figs, { style: st, keyText: answerKey })); files.push(f); }
-  if (formats.includes('hwpx')) { const f = path.join(outDir, `${name}.hwpx`); fs.writeFileSync(f, buildHwpx(figs, { style: st, keyText: answerKey, tables, question })); files.push(f); }
-  return files;
+  for (const [file, bytes] of pending) fs.writeFileSync(file, bytes);
+  return pending.map(([file]) => file);
 }
