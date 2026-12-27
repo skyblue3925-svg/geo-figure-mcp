@@ -1,0 +1,151 @@
+// mm 단위. 투명한 글상자 여백은 제외하고 한글의 흰 바탕과 실제 글자 폭을 고려한다.
+import { flattenShapes, printWidth } from './scene.js';
+
+export function labelBox(t) {
+  const em = t.size * 0.3528;
+  const width = printWidth(t.str, t.size);
+  const h = em * (t.halo || t.box ? 1.45 : 1.02);
+  const border = t.box || t.halo ? 0.8 : 0;
+  const x = t.x - (t.anchor === 'l' ? 0 : t.anchor === 'r' ? width : width/2);
+  const y = t.y - (t.v === 't' ? 0 : t.v === 'b' ? h : h/2);
+  return [x - border, y, x + width + border, y + h];
+}
+
+const rect = o => [o.x, o.y, o.x + o.w, o.y + o.h];
+function overlap(a,b,gap=0) {
+  return a[0] < b[2]+gap && b[0] < a[2]+gap && a[1] < b[3]+gap && b[1] < a[3]+gap;
+}
+
+function covered(a,b) {
+  const w = Math.min(a[2],b[2])-Math.max(a[0],b[0]);
+  const h = Math.min(a[3],b[3])-Math.max(a[1],b[1]);
+  return w > 0.35 && h > 0.35 && w*h > 0.07*(a[2]-a[0])*(a[3]-a[1]);
+}
+
+// x 방향으로 정렬해 서로 닿을 수 있는 글자만 비교한다. 첫 문제만 보고한다.
+export function labelIssue(items) {
+  const labels = [], covers = [];
+  for (const [i,t] of flattenShapes(items).entries()) {
+    if (t.t === 'text' && t.str.trim()) {
+      if (/[\r\n]/.test(t.str)) return { code:'clippedLabel', message:'글상자 안 줄바꿈을 분리하세요 · ' + t.str.slice(0,30) };
+      labels.push({ i, t, b:labelBox(t) });
+    } else if ((t.t === 'rect' || t.t === 'ellipse') && t.fill?.k === 'solid' && t.w && t.h) {
+      covers.push({i, b:rect(t)});
+    }
+  }
+  const short = t => t.str.slice(0,32);
+  labels.sort((a,b) => a.b[0]-b.b[0]);
+  covers.sort((a,b) => a.b[0]-b.b[0]);
+  let start = 0;
+  for (const [k,a] of labels.entries()) {
+    for (let j=k+1; j<labels.length && labels[j].b[0] < a.b[2]-0.18; j++) {
+      if (overlap(a.b,labels[j].b,-0.18)) return {code:'overlappingLabels',
+        message:'글자 겹침 · ' + short(a.t) + ' / ' + short(labels[j].t) + ' · 폭이나 간격을 늘리세요.'};
+    }
+    while (start < covers.length && covers[start].b[2] <= a.b[0]) start++;
+    for (let j=start; j<covers.length && covers[j].b[0] < a.b[2]; j++) {
+      if (covers[j].i > a.i && covered(a.b,covers[j].b))
+        return {code:'coveredLabel',message:'도형에 가린 글자 · ' + short(a.t)};
+    }
+  }
+  return null;
+}
+
+export function requireLabels(items) {
+  const issue = labelIssue(items);
+  if (issue) throw Object.assign(new Error('글자 검산 오류 · ' + issue.message), {code:issue.code});
+}
+
+// 막대의 x좌표와 순서는 불변이다. 같은 줄에 들어갈 수 없는 이름만 다음 줄로 내린다.
+export function arrangeChart(items) {
+  const all = flattenShapes(items);
+  const texts = all.filter(t=>t.t==='text' && t.str.trim());
+  const categories = texts.filter(t=>t.name?.startsWith('항목 '));
+  const ends = [];
+  let bottom = -Infinity;
+  for (const t of categories) {
+    const step = t.size*0.3528*1.5;
+    const base = t.y;
+    for (let row=0; row<8; row++) {
+      t.y = base + row*step;
+      const b = labelBox(t);
+      if (ends[row] > b[0]-0.7) continue;
+      ends[row] = b[2];
+      bottom = Math.max(bottom,b[3]);
+      break;
+    }
+  }
+  for (const t of texts) {
+    if (t.name === '결측 안내') t.y = Math.max(t.y,bottom+t.size*0.3528);
+  }
+
+  // 산점도·삼각 그래프의 점과 축을 보존하고, 기호만 빈 방향으로 옮긴다.
+  const pairs = items.filter(g=>g.t==='group' && g.name?.startsWith('점 ') &&
+    g.items[0]?.t==='ellipse' && g.items[1]?.t==='text');
+  if (pairs.length) {
+    const movable = new Set(pairs.map(g=>g.items[1]));
+    const reserved = [...pairs.map(g=>rect(g.items[0])),...texts.filter(t=>!movable.has(t)).map(labelBox)];
+    for (const group of pairs) {
+      const [dot,t] = group.items;
+      const cx=dot.x+dot.w/2, cy=dot.y+dot.h/2;
+      const w=printWidth(t.str,t.size), h=t.size*0.3528*1.1;
+      let b=labelBox(t);
+      if (reserved.some(r=>overlap(b,r,0.25))) {
+        const dx=dot.w/2+w/2+0.85, dy=dot.h/2+h/2+0.85;
+        for (const [sx,sy] of [[-1,0],[0,-1],[0,1],[1,0],[-1,-1],[1,1],[-1,1],[1,-1]]) {
+          const candidate={...t,x:cx+sx*dx,y:cy+sy*dy,anchor:'c'};
+          const next=labelBox(candidate);
+          if (reserved.some(r=>overlap(next,r,0.25))) continue;
+          Object.assign(t,candidate);
+          b=next;
+          break;
+        }
+      }
+      if (reserved.some(r=>overlap(b,r,-0.18))) {
+        throw Object.assign(new Error('산점도·삼각 그래프 기호 ' + t.str + '의 공간이 부족합니다. 폭을 늘리세요.'), {code:'overlappingLabels'});
+      }
+      reserved.push(b);
+    }
+  }
+  return arrangeFreeText(items);
+}
+
+// 장면에서 데이터 점에 붙지 않은 독립 글자는 빈 공간으로만 이동한다.
+// 고정 좌표를 가진 지도·축·막대 수치와 이름 있는 주석은 개별 배치 규칙에 맡긴다.
+export function arrangeFreeText(items) {
+  const loose = items.filter(t=>t.t==='text' && !t.name && t.str.trim());
+  if (!loose.length) return items;
+  const moving = new Set(loose);
+  const occupied = flattenShapes(items).filter(t=>t.t==='text' && !moving.has(t)).map(labelBox);
+  const overlays = [];
+  const masks = items.map((o,i)=>({o,i})).filter(({o})=>o.t==='rect' && !o.name && !o.stroke && o.fill?.gray==='#FFFFFF');
+  for (const t of loose) {
+    const here = labelBox(t);
+    const fits = b => !occupied.some(r=>overlap(b,r,0.3));
+    if (!fits(here)) {
+      const step = Math.max(0.5,t.size*0.3528/4);
+      let found = false;
+      for (let i=1; i<=10 && !found; i++) {
+        for (const dir of [1,-1]) {
+          const dx=step*i*dir;
+          if (!fits([here[0]+dx,here[1],here[2]+dx,here[3]])) continue;
+          t.x+=dx;
+          found=true;
+          break;
+        }
+      }
+    }
+    const b=labelBox(t);
+    occupied.push(b);
+    // 흰 가림판에 가린 독립 글자만 같은 위치에서 맨 앞으로 올린다.
+    if (masks.length) {
+      const z = items.indexOf(t);
+      if (masks.some(({o,i})=>i>z && covered(b,rect(o)))) overlays.push(t);
+    }
+  }
+  if (overlays.length) {
+    const front = new Set(overlays);
+    return [...items.filter(t=>!front.has(t)),...overlays];
+  }
+  return items;
+}

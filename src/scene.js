@@ -44,6 +44,17 @@ export function textWidth(str, size) {
   return w * size * pt2mm;
 }
 
+// 넓은 영문 대문자와 원문자·숫자 1을 문서에서 너무 좁게 잡지 않는다.
+export function printWidth(str, size) {
+  let em = 0;
+  for (const ch of String(str)) {
+    em += /[ㄱ-힣一-鿿㉠-㉿①-⑳○●◎◇◆□■△▲▽▼℃Ｗ]/.test(ch) ? 1 :
+      /[WＭM@%]/.test(ch) ? 1.04 : /[A-Z]/.test(ch) ? 0.75 :
+      /[ .,:;|il]/.test(ch) ? 0.35 : 0.6;
+  }
+  return em * size * 0.3528;
+}
+
 // 장면 전체의 경계 상자
 export function bounds(items) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -113,7 +124,7 @@ export function labelShape(x, y, str, o = {}, style = 'halo') {
   if (style === 'box') return S.text(x, y, str, { ...o, box: true, name });
   const anchorDx = o.anchor === 'l' ? textWidth(str, o.size || 8) / 2 : o.anchor === 'r' ? -textWidth(str, o.size || 8) / 2 : 0;
   if (style === 'circle') {
-    const r = Math.max(textWidth(str, o.size || 8), (o.size || 8) * 0.3528) / 2 + 0.5;
+    const r = Math.max(printWidth(str, o.size || 8), (o.size || 8) * 0.3528) / 2 + 0.5;
     return S.group(name, [S.ellipse(x + anchorDx - r, y - r, 2 * r, 2 * r, { fill: { k: 'solid', gray: '#FFFFFF' }, stroke: 0, name: `${name} 바탕` }), S.text(x, y, str, { ...o, name })], { keep: true });
   }
   return S.text(x, y, str, { ...o, halo: true, name });

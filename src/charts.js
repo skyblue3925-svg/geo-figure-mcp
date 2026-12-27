@@ -1,5 +1,5 @@
 // 수능형 그래프 → 장면 도형. 눈금선 최소, 장식 없음, 흑백 구분, 범례는 그래프 위.
-import { S, SERIES_FILLS, DEFAULT_STYLE, textWidth } from './scene.js';
+import { S, SERIES_FILLS, DEFAULT_STYLE, printWidth, textWidth } from './scene.js';
 
 export function niceTicks(min, max, n = 5) {
   if (min === max) max = min + 1;
@@ -77,12 +77,27 @@ export function triangleData(point) {
 
 // 막대 / 누적 막대 (세로). max는 지정한 축 상한, percent는 전체 구성비를 뜻한다.
 export function barChart(spec, st = DEFAULT_STYLE) {
-  const W = spec.width || st.width, H = spec.height || 52;
+  let W = spec.width || st.width;
+  const H = spec.height || 52;
   const L = 11, T = spec.series.length > 1 ? 9 : 5, B = 7, R = 2;
   const cats = spec.categories, n = cats.length, ns = spec.series.length;
   const { stacked, percent, limit, values, min, max } = barChartData(spec);
+  // 값은 막대 중심에 유지한다. 가까운 수치가 겹치면 가로 간격만 넓힌다.
+  if (spec.valueLabels && n && ns) {
+    let needed = 0;
+    const visible = spec.valueLabels === 'all' ? ns : 1;
+    const stride = stacked || visible === 1 ? 1 : 0.7 / ns;
+    for (const row of values) {
+      for (let k = ns-visible; k < ns; k++) {
+        const width = printWidth(row[k] === null ? '—' : barNumber.format(row[k]), st.small - 0.5);
+        needed = Math.max(needed,width + (stacked ? 1.9 : 0.55));
+      }
+    }
+    if (n * visible > 1) W = Math.max(W, L + R + n * needed / stride);
+  }
   const ticks = niceTicks(min, Math.max(max, limit ?? 0, percent ? 100 : 0), 5);
-  const y0 = T, y1 = H - B, sc = (v) => y1 - ((v - ticks[0]) / (ticks.at(-1) - ticks[0])) * (y1 - y0);
+  const y0 = T + (ns > 1 && spec.valueLabels ? st.small * 0.3528 : 0), y1 = H - B;
+  const sc = (v) => y1 - ((v - ticks[0]) / (ticks.at(-1) - ticks[0])) * (y1 - y0);
   const items = [yAxis(L, y1, y0, ticks, sc, st, spec.unit)];
   items.push(S.line([[L, sc(0)], [W - R, sc(0)]], { stroke: st.line, name: '가로축' }));
   const band = (W - R - L) / n, bw = stacked ? band * 0.5 : (band * 0.7) / ns;
@@ -198,7 +213,7 @@ export function pyramidChart(spec, st = DEFAULT_STYLE) {
     if (i % (spec.labelEvery || 2) === 0) items.push(S.text(mid, y + bh / 2, g, { size: st.small - 1, name: '연령' }));
   });
   const ax = [S.line([[2, H - B], [W - 2, H - B]], { stroke: st.line, name: '축' })];
-  ticks.forEach((t) => { [mid - gap / 2 - sw(t), mid + gap / 2 + sw(t)].forEach((x) => { ax.push(S.line([[x, H - B], [x, H - B + 1]], { stroke: st.line })); ax.push(S.text(x, H - B + 3, fmt(t), { size: st.small - 1 })); }); });
+  ticks.forEach((t) => { [mid - gap / 2 - sw(t), mid + gap / 2 + sw(t)].forEach((x) => { ax.push(S.line([[x, H - B], [x, H - B + 1]], { stroke: st.line })); ax.push(S.text(x, H - B + 3, fmt(t), { size: st.small - 1, name:'눈금 값' })); }); });
   items.push(S.group('가로축', ax));
   items.push(S.text(mid - gap, 2, '남', { size: st.small, anchor: 'r' }), S.text(mid + gap, 2, '여', { size: st.small, anchor: 'l' }));
   if (spec.unit) items.push(S.text(W - 2, H - 1.5, `(${spec.unit})`, { size: st.small - 1, anchor: 'r' }));

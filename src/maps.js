@@ -5,7 +5,7 @@ import { resolveWorldMap, worldFrame, worldLetters, insetPlans, checkWorldOutput
 import { geoContains, geoArea, geoMercator, geoPath, geoDistance, geoGraticule } from 'd3-geo';
 import { feature, merge } from 'topojson-client';
 import { presimplify, simplify, quantile } from 'topojson-simplify';
-import { shift, bounds, S, CLASS_FILLS, DEFAULT_STYLE, textWidth, labelShape, LABEL_STYLES } from './scene.js';
+import { shift, bounds, S, CLASS_FILLS, DEFAULT_STYLE, printWidth, textWidth, labelShape, LABEL_STYLES } from './scene.js';
 
 const DATA = new URL('../data/', import.meta.url);
 const cache = {};
@@ -283,9 +283,7 @@ export function renderMap(spec, st = DEFAULT_STYLE, inset = false) {
   const scale = (spec.scaleBar ?? !whole) ? scaleBar(proj,W,H,st) : null;
   const legend = spec.legend?.length ? (spec.within || spec.bbox ? rowLegend(spec.legend,H,st) : classLegend(spec.legend,W,H,st)) : null;
   const plans = [];
-  if (isKorea) {
-    for (const {xy,lab} of entries) labels.push(labelShape(...xy,lab,{size:st.size+1,bold:true},LS));
-  } else if (!inset) {
+  if (!isKorea && !inset) {
     for (const n of Object.keys(spec.classes ?? {})) {
       if (!anchors.has(n) && visible.get(n).rs.every(r=>Math.abs(area(r))<0.65)) anchor(n);
     }
@@ -299,33 +297,31 @@ export function renderMap(spec, st = DEFAULT_STYLE, inset = false) {
       mapError('invalidMapPoint', '지도 범위를 벗어나거나 잘못된 지점 ' + (p.label ?? p.name ?? ''));
   }
   const dots = pts.map(({ xy }) => [xy[0] - 1, xy[1] - 1, xy[0] + 1, xy[1] + 1]);
-  if (!isKorea) {
+  {
     const occupied = [scale,legend].filter(Boolean).map(item=>{
       const {x,y,w,h}=bounds([item]);
       return [x,y,x+w,y+h];
     });
     const enlarged = new Set(plans.flatMap(p=>p.g));
-    const result = worldLetters(entries.filter(e=>!enlarged.has(e)),W,H,st.size+1,LS,[...dots,...occupied]);
+    const result = worldLetters(entries.filter(e=>!enlarged.has(e)),W,H,st.size+1,LS,[...dots,...occupied],areas);
     labels.push(...result.items);
     placed.push(...result.used.slice(dots.length));
   }
-  for (const { p, xy } of pts) {
+  for (const [idx,{ p, xy }] of pts.entries()) {
     const g = [S.dot(xy[0], xy[1], 0.8, { name: '점' })];
     if (p.label) {
-      const w = textWidth(p.label, st.size + 1) + 1.2, h = (st.size + 1) * 0.3528 * 1.3;
+      const w = printWidth(p.label, st.size + 1) + 1.8;
+      const h = Math.max((st.size + 1) * 0.3528 * 1.45, LS === 'circle' ? w : 0);
       const tries = [[1.3, -1.6, 'l'], [1.3, 1.8, 'l'], [-1.3, -1.6, 'r'], [-1.3, 1.8, 'r'], [0, -2.8, 'c'], [0, 3, 'c'], [2.6, -3.2, 'l'], [-2.6, 3.4, 'r']];
       let pick = null;
       for (const t of tries) {
         const x0 = t[2] === 'l' ? xy[0] + t[0] : t[2] === 'r' ? xy[0] + t[0] - w : xy[0] - w / 2, y0 = xy[1] + t[1] - h / 2;
         const box = [x0, y0, x0 + w, y0 + h];
-        const ownDot = [xy[0] - 1, xy[1] - 1, xy[0] + 1, xy[1] + 1];
-        const others = [...placed, ...dots.filter((d) => d.join() !== ownDot.join())];
-        if (!isKorea && (x0 < 0 || y0 < 0 || x0+w > W || y0+h > H)) continue;
-        if (!others.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1])) { pick = t; placed.push(box); break; }
-        if (t === tries.at(-1)) placed.push(box);
+        const conflicts = o => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1];
+        if (x0 < 0 || y0 < 0 || x0+w > W || y0+h > H) continue;
+        if (!placed.some(conflicts) && !dots.some((o,j)=>idx!==j && conflicts(o))) { pick = t; placed.push(box); break; }
       }
-      if (!pick && !isKorea) mapError('crowdedMapLabels', '지점 기호 ' + p.label + '의 공간이 부족합니다. 범위를 조정하세요.');
-      pick ??= tries[0];
+      if (!pick) mapError('crowdedMapLabels', '지점 기호 ' + p.label + '의 공간이 부족합니다. 범위를 조정하세요.');
       g.push(labelShape(xy[0] + pick[0], xy[1] + pick[1], p.label, { size: st.size + 1, bold: true, anchor: pick[2] }, LS));
     }
     labels.push(S.group(`지점 ${p.label || p.name || ''}`, g));
@@ -383,7 +379,7 @@ function worldGrid(path, step, st) {
     const label = Math.abs(angle) + '°' + suffix;
     const size = st.small;
     if (meridian) {
-      meridians.push({ angle, at: x, span: textWidth(label, size), item: S.text(x, y - 1.2, label, { size, v: 'b', name: '경도 눈금' }) });
+      meridians.push({ angle, at: x, span: printWidth(label, size), item: S.text(x, y - 1.2, label, { size, v: 'b', name: '경도 눈금' }) });
     } else {
       parallels.push({ angle, at: y, span: size * 0.3528 * 1.25, item: S.text(x - 1.2, y, label, { size, anchor: 'r', name: '위도 눈금' }) });
     }
@@ -392,9 +388,12 @@ function worldGrid(path, step, st) {
   // 눈금 글자가 겹치면 적도와 본초 자오선에 가까운 눈금을 우선한다.
   for (const ticks of [meridians, parallels]) {
     const placed = [];
-    ticks.sort((a, b) => Math.abs(a.angle) - Math.abs(b.angle));
+    // 한 칸씩 건너뛰어야 할 때 0°, 60°, 120°처럼 일정한 간격을 우선한다.
+    const sparse = ticks.some((t,i) => i && Math.abs(t.at-ticks[i-1].at) < (t.span+ticks[i-1].span)/2 + 0.45);
+    const priority = t => sparse && Math.abs(t.angle / (2*step) - Math.round(t.angle / (2*step))) > 1e-6 ? 1 : 0;
+    ticks.sort((a, b) => priority(a)-priority(b) || Math.abs(a.angle) - Math.abs(b.angle));
     for (const tick of ticks) {
-      if (placed.some((p) => Math.abs(p.at - tick.at) < (p.span + tick.span) / 2 + 1)) continue;
+      if (placed.some((p) => Math.abs(p.at - tick.at) < (p.span + tick.span) / 2 + 0.45)) continue;
       placed.push(tick);
       grid.push(tick.item);
     }

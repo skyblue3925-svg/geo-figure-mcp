@@ -1,7 +1,8 @@
 // 생성 직후의 바이트만 검사한다. 사용자 파일이나 외부 경로는 열지 않는다.
+import { labelIssue } from './label-layout.js';
 import { unzipSync } from 'fflate';
 import { SaxesParser } from 'saxes';
-import { bounds, flattenShapes, shift, textWidth } from './scene.js';
+import { bounds, flattenShapes, shift, printWidth } from './scene.js';
 import { hwpLayout, inside } from './hwp-layout.js';
 
 const u = x => Math.round(x * 283.465);
@@ -107,6 +108,8 @@ export function verifyHwpx(bytes, figs, opts = {}, layouts = figs.map(hwpLayout)
         layout = layouts[page - 1];
         require(layout.W <= (landscape ? 84186 : 59528) - 2 * u(20) &&
           layout.H <= (landscape ? 59528 : 84186) - 2 * u(15) - u(5) - u(7), '그림이 인쇄 영역을 벗어납니다. 크기를 줄이세요.');
+        const conflict = labelIssue(figs[page-1].items);
+        require(!conflict, conflict?.message);
         checkEnclaves(layout.objects, require);
         index = 0;
         flags = new Set();
@@ -141,6 +144,14 @@ export function verifyHwpx(bytes, figs, opts = {}, layouts = figs.map(hwpLayout)
       if (n === 'hp:rotationInfo') require(a.angle === '0', '도형 회전');
       if (n === 'hp:curSz') require(a.width === '0' && a.height === '0', '도형 배율');
       if (!obj) return;
+      if (n === 'hp:drawText') {
+        require(item.t === 'text' && +a.lastWidth === obj.W && obj.W >= u(printWidth(item.str,item.size)), '글상자 잘림');
+        objFlags.add(n);
+      }
+      if (n === 'hp:textMargin') {
+        require([a.left,a.right,a.top,a.bottom].every(v=>v==='0'), '글상자 여백');
+        objFlags.add(n);
+      }
       if (n === 'hp:offset') {
         require(+a.x === obj.X && +a.y === obj.Y, '도형 위치');
         objFlags.add(n);
@@ -176,7 +187,7 @@ export function verifyHwpx(bytes, figs, opts = {}, layouts = figs.map(hwpLayout)
         reading = false;
       }
       if (hpShape.has(n)) {
-        require(obj && objFlags.size === (item.t === 'text' ? 8 : 6), '도형 속성 누락');
+        require(obj && objFlags.size === (item.t === 'text' ? 10 : 6), '도형 속성 누락');
         require(points === (obj.points ? obj.points.length + Number(item.t === 'poly') : 4), '꼭짓점 수');
         require(fill === paint(item, true), '채움색 또는 무늬');
         obj = null;
@@ -231,7 +242,7 @@ function checkPath(xml, start, rings, box, closed, require) {
 
 function pptBox(it) {
   if (it.t !== 'text') return bounds([it]);
-  const w = textWidth(it.str, it.size) + 1.2, h = it.size * 0.3528 * 1.3;
+  const w = printWidth(it.str, it.size) + 1.2, h = it.size * 0.3528 * 1.3;
   const x = it.anchor === 'l' ? it.x - 0.3 : it.anchor === 'r' ? it.x - w + 0.3 : it.x - w / 2;
   const y = it.v === 't' ? it.y : it.v === 'b' ? it.y - h : it.y - h / 2;
   return { x, y, w, h };
@@ -243,8 +254,8 @@ export function verifyPptx(bytes, figs, opts = {}) {
     const count = figs.length + Number(!!opts.keyText);
     const rel = new Map();
     parse('ppt/_rels/presentation.xml.rels', (n,a) => { if (n === 'Relationship') rel.set(a.Id, a.Target); });
-    const keyW = key.map((l,i) => textWidth(l, i ? 9 : 11) + 3);
-    const W = e(20 + Math.max(0, ...keyW, ...figs.map(f => f.w)));
+    const keyW = key.map((l,i) => printWidth(l, i ? 9 : 11) + 3);
+    const W = e(20 + Math.max(0, ...keyW, ...figs.map(f => Math.max(f.w, printWidth(f.title || '',9) + 1.2))));
     const H = e(Math.max(28 + Math.max(...figs.map(f => f.h)), opts.keyText ? key.length * 5 + 20 : 0));
     let slides = 0, size = false;
     parse('ppt/presentation.xml', (n,a) => {
@@ -257,6 +268,8 @@ export function verifyPptx(bytes, figs, opts = {}) {
       const fig = figs[page - 1];
       const text = (str, y, size) => ({ t: 'text', x: 10, y, size, str, anchor: 'l', v: 't' });
       const items = fig ? shift(flattenShapes(fig.items), 10, 18) : [];
+      const conflict = fig && labelIssue(items);
+      require(!conflict, conflict?.message);
       const shapes = fig ? [text(fig.title || '', 10, 9), ...items] : key.map((s,i) => text(s, 10 + i*5, i ? 9 : 11));
       const group = items.length > 1 ? bounds(items) : null;
       let inGroup = false, groups = 0, index = 0, it, box, fill, line, label, reading, mode, fontColor, dash, arrow;
@@ -277,6 +290,7 @@ export function verifyPptx(bytes, figs, opts = {}) {
           require(!it && shapes[index - 1] && inGroup === (!!group && index > 1), '도형 수 또는 묶음');
           it = shapes[index - 1];
           box = pptBox(it);
+          if (it.t === 'text') require(box.x >= 0 && box.y >= 0 && e(box.x+box.w) <= W && e(box.y+box.h) <= H, '글상자가 슬라이드를 벗어납니다.');
           flags = new Set();
           fill = line = label = fontColor = mode = dash = arrow = '';
           rings = it.t === 'poly' ? it.rings : it.t === 'line' ? [it.pts] : null;
@@ -294,6 +308,10 @@ export function verifyPptx(bytes, figs, opts = {}) {
           (it ? flags : groupFlags).add(n);
         }
         if (!it) return;
+        if (n === 'a:bodyPr') {
+          require(a.wrap === 'none' && [a.lIns,a.rIns,a.tIns,a.bIns].every(v=>v==='0'), '글상자 잘림 또는 줄바꿈');
+          flags.add(n);
+        }
         if (n === 'a:prstGeom') {
           require(a.prst === (it.t === 'text' ? 'rect' : it.t), '도형 종류');
           flags.add(n);
@@ -329,7 +347,7 @@ export function verifyPptx(bytes, figs, opts = {}) {
         require(flags.has('a:off') && flags.has('a:ext') && flags.has(rings ? 'a:path' : 'a:prstGeom'), '도형 속성 누락');
         if (rings) require(pathChecked, '경로 누락');
         if (it.t === 'text') {
-          require(flags.has('a:t') && label === it.str.replace(/\r\n?/g,'\n') && fontColor === (it.color || '#000000').toUpperCase(), '글자 또는 기호');
+          require(flags.has('a:bodyPr') && flags.has('a:t') && label === it.str.replace(/\r\n?/g,'\n') && fontColor === (it.color || '#000000').toUpperCase(), '글자 또는 기호');
         } else {
           require(flags.has('a:ln') && line === (it.stroke ? (it.gray || '#000000').toUpperCase() : '') &&
             dash === (it.stroke && it.dash ? it.dash === true ? 'dash' : it.dash : '') &&

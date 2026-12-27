@@ -4,6 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { figure, withFooter, shift, bounds, S, DEFAULT_STYLE } from './scene.js';
 import { makeMap } from './maps.js';
+import { arrangeChart, requireLabels } from './label-layout.js';
 import { CHARTS } from './charts.js';
 import { contourMap, profileChart, landformDiagram, fetchGrid, fetchProfile, DEM_CITE } from './terrain.js';
 import { buildPptx } from './pptx.js';
@@ -37,7 +38,7 @@ async function part(p, st, cites, project) {
   if (p.chart?.type === 'landform') return landformDiagram(p.chart, st);
   const fn = CHARTS[p.chart?.type];
   if (!fn) throw new Error(`모르는 그래프 종류: ${p.chart?.type}. 쓸 수 있는 것: ${Object.keys(CHARTS).join(', ')}`);
-  return fn(p.chart, st);
+  return arrangeChart(fn(p.chart, st));
 }
 
 // spec: { title, parts:[{ caption:'(가)', map:{...} | chart:{type,...} }], layout:'row'|'column', source, notes:[] }
@@ -60,7 +61,9 @@ export async function makeFigure(spec, st = loadStyle(), project) {
   const flat = (arr) => arr.flatMap((it) => (it.t === 'group' && !it.keep ? flat(it.items) : [it]));
   if (spec.grouping !== 'nested') placed.splice(0, placed.length, ...flat(placed));
   const source = [spec.source, ...[...cites].filter((c) => !(spec.source || '').includes(c.slice(0, 14)))].filter(Boolean).join('; ');
-  return withFooter(figure({ title: spec.title, items: placed, source, notes: spec.notes }), st);
+  const result = withFooter(figure({ title: spec.title, items: placed, source, notes: spec.notes }), st);
+  requireLabels(result.items);
+  return result;
 }
 
 export function exportFigures(figs, { outDir, name = '지리자료', formats = ['pptx', 'hwpx'], answerKey, style, tables, question } = {}) {

@@ -1,5 +1,5 @@
 import { geoEquirectangular } from 'd3-geo';
-import { S, CLASS_FILLS, flattenShapes, labelShape, textWidth } from './scene.js';
+import { S, CLASS_FILLS, flattenShapes, labelShape, printWidth } from './scene.js';
 import { mapError } from './korea.js';
 
 // Keep a single identity for fills, labels, audit IDs and flow endpoints.
@@ -62,30 +62,60 @@ function cuts(a,b,[x,y,u,v]) {
     crosses(a,b,[u,v],[x,v]) || crosses(a,b,[x,v],[x,y]);
 }
 
+
+// 지시선이 필요한 경우에만 경계선 후보를 만든다. 선분의 범위로 먼저 거른다.
+function borderTest(areas) {
+  let segments;
+  return r => {
+    if (!segments) {
+      segments = [];
+      for (const area of areas) for (const ring of area.rings) {
+        for (let j=0; j<ring.length; j++) {
+          const a=ring[j], b=ring[(j+1)%ring.length];
+          segments.push(a,b);
+        }
+      }
+    }
+    const [x,y,u,v]=r;
+    for (let i=0; i<segments.length; i+=2) {
+      const a=segments[i], b=segments[i+1];
+      if ((a[0]<x && b[0]<x) || (a[0]>u && b[0]>u) || (a[1]<y && b[1]<y) || (a[1]>v && b[1]>v)) continue;
+      if ((a[0]>=x && a[0]<=u && a[1]>=y && a[1]<=v) || cuts(a,b,r)) return true;
+    }
+    return false;
+  };
+}
+
 // Leaders leave the geographic anchor in place. Reserve the actual document
 // text box (including its white halo) and all other anchors before placing it.
-export function worldLetters(entries, W, H, size, style, obstacles) {
+export function worldLetters(entries, W, H, size, style, obstacles, areas = []) {
+  const hitsBorder = borderTest(areas);
   const items = [], lines = [], used = [...obstacles];
   const protectedPoints = entries.map(({xy:[x,y]}) => box(x,y,1,1));
   const em = size * 0.3528;
   for (const [i,{xy,lab,clearance}] of entries.entries()) {
     const [x,y] = xy;
-    const w = Math.max(textWidth(lab,size)+2, em+1.4), h = Math.max(em*1.3+0.6,style==='circle'?w:0);
+    const w = Math.max(printWidth(lab,size)+2, em+1.4), h = Math.max(em*1.45+0.5,style==='circle'?w:0);
     const free = r => r[0]>=0 && r[1]>=0 && r[2]<=W && r[3]<=H &&
       !used.some(o=>intersects(o,r)) && !protectedPoints.some((o,j)=>j!==i && intersects(o,r)) &&
       !lines.some(([a,b])=>cuts(a,b,r));
     let pos = clearance >= Math.max(w,h)/2 && free(box(x,y,w,h)) ? xy : null;
+    let fallback = null;
     for (let radius = 7; !pos && radius <= 28; radius += 2.4) {
+      if (fallback && radius > 12) break;
       for (let t=0;t<24;t++) {
         const theta = (t * 7 - 3) * Math.PI / 12;
         const p = [x + radius*Math.cos(theta),y + radius*Math.sin(theta)];
         const r = box(...p,w,h);
         if (!free(r) || intersects(r,protectedPoints[i]) || lines.some(([a,b])=>crosses(a,b,xy,p)) ||
             used.some(o=>cuts(xy,p,o)) || protectedPoints.some((o,j)=>i!==j && cuts(xy,p,o))) continue;
+        // 한두 단계 범위 안에서 경계선 없는 자리를 우선한다.
+        if (hitsBorder(r)) { fallback ??= p; continue; }
         pos = p;
         break;
       }
     }
+    pos ??= fallback;
     if (!pos) mapError('crowdedMapLabels','기호 ' + lab + '의 위치를 구별하기 어렵습니다. 지도를 확대하거나 기호 수를 줄이세요.');
     if (pos !== xy) {
       const dx=pos[0]-x, dy=pos[1]-y;

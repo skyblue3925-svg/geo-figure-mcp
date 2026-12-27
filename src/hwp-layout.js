@@ -1,6 +1,6 @@
 // 한글은 복합 경로를 지원하지 않아 외곽 링 하나/선분 하나가 편집 개체 하나다.
 // 파일을 쓰기 전에 인쇄 단위와 원본 도형을 연결한다. 단위는 mm.
-import { flattenShapes, bounds } from './scene.js';
+import { flattenShapes, bounds, printWidth } from './scene.js';
 
 const unit = x => Math.round(x * 283.465);
 export function hwpLayout(figure) {
@@ -38,7 +38,7 @@ export function hwpLayout(figure) {
         add(it.arrow && i < p.length - 1 ? { ...it, arrow: false } : it, bounds([{ t: 'line', pts: points }]), points);
       }
     } else if (it.t === 'text') {
-      const width = hwpTextWidth(it.str, it.size);
+      const width = Math.max(hwpTextWidth(it.str, it.size), printWidth(it.str, it.size));
       const tight = it.halo || it.box;
       const w = tight ? width + 1.6 : width * 1.3 + 3, h = it.size * 0.3528 * 1.45;
       const dx = tight ? w / 2 - 0.3 : width * 0.46;

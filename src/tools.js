@@ -312,17 +312,34 @@ server.tool('get_source_table', '같은 시안의 그림에 사용한 자료표�
   return sourceTable(spec, audience);
 }));
 
-server.tool('check_figure', '시안의 행정구역·기호·범례, 색·무늬, 건수, 결측값, 구성비 및 막대 축을 검산한다. 기존 이미지에 대해서는 판독한 관측값을 전달한다.', {
+server.tool('check_figure', '행정구역·기호·글자 겹침·범례·색·무늬·건수·결측값·구성비·막대 축을 검산한다. 기존 이미지에 대해서는 판독한 관측값을 전달한다.', {
   previewId: z.string().optional(),
   figures: figureSpecs.optional(),
   observations: auditObservations.optional().describe('PNG에서 판독한 fills, counts. 시간순 누적 건수는 cumulativeCounts:true'),
-}, wrap(({ previewId, figures, observations }) => {
+}, wrap(async ({ previewId, figures, observations }) => {
   if ([previewId, figures, observations].filter(v => v !== undefined).length !== 1) {
     throw new Error('previewId, figures, observations 중 하나를 지정하세요.');
   }
-  const specs = previewId === undefined ? figures : previews.get(previewId)?.figures;
+  const preview = previewId === undefined ? null : previews.get(previewId);
+  const specs = previewId === undefined ? figures : preview?.figures;
   if (!specs && !observations) throw new Error('시안 ID가 없거나 만료되었습니다.');
-  return { ...auditFigureData(specs ?? [], observations), source: observations ? 'observations' : 'spec' };
+  // 시안 ID는 불변이다. 모든 그림을 검산한 정상 시안만 재사용한다.
+  // 편집은 새 ID를 발급하며 저장 시 두 문서의 검산은 항상 실행한다.
+  if (preview?.passedAudit) return { ...preview.passedAudit, source:'spec' };
+  const st = preview?.st ?? loadStyle();
+  const project = requestMaps(st);
+  const audit = auditFigureData(specs ?? [], observations, project);
+  // 명시적 검산만 배치까지 재현한다. 외부 지형 자료를 다시 요청하지 않는다.
+  if (!audit.issueCount && specs && !preview?.layoutChecked) for (const [i, spec] of specs.entries()) {
+    if ((spec.parts || [spec]).some(p => (p.map?.type === 'contour' && !p.map.grid) ||
+        (p.chart?.type === 'profile' && !p.chart.points))) continue;
+    try {
+      await makeFigure(spec, st, project);
+    } catch (err) {
+      audit.issues.push({code:err.code || 'invalidLayout',where:'그림 ' + (i+1),message:err.message});
+    }
+  }
+  return { ...audit, issueCount:audit.issues.length, source: observations ? 'observations' : 'spec' };
 }));
 
 function registerQuestionTool({ name, schema, check }, description, choiceDescription) {
@@ -527,8 +544,11 @@ server.tool('preview_figures', '파일을 만들기 전 PNG 시안을 보여 준
     const canReuse = Buffer.byteLength(JSON.stringify({ figures, style })) <= maxBytes;
     if (a.saved && !canReuse) throw new Error('수정된 설계도가 너무 큽니다. open_figure_spec으로 수정하세요.');
     if ((a.linked || a.climate || a.edit) && !canReuse) throw new Error('시안이 너무 큽니다. 지역 수를 줄여 다시 만드세요.');
+    const audit = auditFigureData(figures, {}, project);
     if (list.length && (savedIndex !== undefined || allFiguresShown) && canReuse) {
-      const id = previews.put({ figures, style, st, compareIndex });
+      const layoutChecked = allFiguresShown && compareIndex < 0;
+      const passedAudit = layoutChecked && !audit.issueCount ? audit : undefined;
+      const id = previews.put({ figures, style, st, compareIndex, layoutChecked, passedAudit });
       how += '\npreviewId: ' + id + '\nmake_figures에 figures 대신 이 ID를 보내세요.';
       if (compareIndex >= 0) how += ' 선택한 labelStyle도 보내세요.';
       if (a.saved) how += ' 저장할 때 새 파일 이름과 출력 형식을 지정하세요.';
@@ -536,7 +556,6 @@ server.tool('preview_figures', '파일을 만들기 전 PNG 시안을 보여 준
     } else {
       how += ' make_figures에 figures를 보내세요.';
     }
-    const audit = auditFigureData(figures, {}, project);
     if (audit.issueCount) content.push({ type: 'text', text: '시안 검산 오류 ' + audit.issueCount + '건 · check_figure로 확인하세요.' });
     content.push({ type: 'text', text: how });
     return { content };

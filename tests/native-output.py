@@ -7,8 +7,7 @@ import win32com.client
 from PIL import Image
 
 
-def render(folder):
-    names = ('seoul', 'san', 'bars')
+def render(folder, names=('seoul', 'san', 'bars'), dpi=150):
     hwp = win32com.client.DispatchEx('HWPFrame.HwpObject')
     try:
         for name in names:
@@ -19,7 +18,7 @@ def render(folder):
                 if hwp.PageCount != 1:
                     raise RuntimeError('한글 쪽 수 ' + name)
                 target = folder / (name + '-hwp.png')
-                if not hwp.CreatePageImage(str(target), 0, 150, 24, 'png'):
+                if not hwp.CreatePageImage(str(target), 0, dpi, 24, 'png'):
                     raise RuntimeError('한글 렌더링 실패 ' + name)
             finally:
                 hwp.XHwpDocuments.Active_XHwpDocument.Close(False)
@@ -36,8 +35,8 @@ def render(folder):
             if slide.Shapes.Item(2).GroupItems.Count < 2:
                 raise RuntimeError('편집 도형 누락 ' + name)
             slide.Export(str(folder / (name + '-ppt.png')), 'PNG',
-                         round(doc.PageSetup.SlideWidth * 150 / 72),
-                         round(doc.PageSetup.SlideHeight * 150 / 72))
+                         round(doc.PageSetup.SlideWidth * dpi / 72),
+                         round(doc.PageSetup.SlideHeight * dpi / 72))
         finally:
             doc.Close()
 
@@ -78,6 +77,58 @@ def check_pixels(folder):
                 print(app, name, 'dark pixels', target)
 
 
+
+def check_labels(folder):
+    """Compare glyphs drawn by each app. Copies differ only in the selected text runs."""
+    from PIL import ImageChops
+
+    def gray(name, app):
+        path = folder / (name + '-' + app + '.png')
+        if not path.exists():
+            path = path.with_suffix('.bmp')
+        with Image.open(path) as image:
+            return image.convert('L')
+
+    for app in ('hwp', 'ppt'):
+        for name in ('map', 'bar', 'scatter', 'proof'):
+            background = gray(name + '-empty', app)
+            masks = []
+            for group in ('left', 'right'):
+                ink = ImageChops.subtract(background, gray(name + '-' + group, app))
+                masks.append(ink.point(lambda p: 255 if p > 70 else 0))
+            overlap = ImageChops.darker(*masks).histogram()[255]
+            counts = [m.histogram()[255] for m in masks]
+            if overlap or min(counts) < 50:
+                raise RuntimeError(f'{app} {name} 글자 겹침 또는 소실 {overlap}, {counts}')
+            if name == 'scatter' and min(counts) / max(counts) < 0.65:
+                raise RuntimeError(f'{app} 산점도 점에 가린 글자 {counts}')
+            if name == 'proof':
+                # 254 dpi = 10 px/mm. Locate the 136 x 90 mm frame independent of page margins.
+                image = gray(name, app)
+                data, stride = image.tobytes(), image.width
+                black = bytes(int(i < 140) for i in range(256))
+                ink = data.translate(black)
+                y = next(i for i in range(image.height) if sum(ink[i*stride:(i+1)*stride]) > 1100)
+                x = next(i for i in range(stride) if sum(ink[i::stride]) > 800)
+                def stroke_count(row):
+                    return sum(sum(ink[j*stride+x+525:j*stride+x+1340])
+                               for j in range(y+row*180+12, y+row*180+168))
+                regular, narrow, hidden = map(stroke_count, (2, 3, 4))
+                if regular < 1000 or max(abs(narrow-regular), abs(hidden-regular)) > regular*.05:
+                    raise RuntimeError(f'{app} 글자 잘림 또는 가림 {regular}, {narrow}, {hidden}')
+            print(app, name, 'overlap', overlap, 'ink', counts)
+
+
+def run_label_tests():
+    with tempfile.TemporaryDirectory(prefix='geo-labels-') as tmp:
+        folder = Path(tmp).resolve()
+        subprocess.run(['node', '--input-type=module', '-e',
+                        "import {saveLabelSamples} from './tests/label-samples.js'; await saveLabelSamples(process.argv[1])", str(folder)],
+                       cwd=Path(__file__).resolve().parents[1], check=True)
+        render(folder, sorted(p.stem for p in folder.glob('*.hwpx')), 254)
+        check_labels(folder)
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='geo-native-') as tmp:
         folder = Path(tmp).resolve()
@@ -86,3 +137,4 @@ if __name__ == '__main__':
                        cwd=Path(__file__).resolve().parents[1], check=True)
         render(folder)
         check_pixels(folder)
+    run_label_tests()

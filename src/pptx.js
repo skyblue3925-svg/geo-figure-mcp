@@ -1,7 +1,7 @@
 // 장면 → PPTX. 모든 도형은 PowerPoint 도형(자유형·사각형·타원·글상자)으로 들어가고 묶음(그룹)으로 묶인다.
 import { verifyPptx } from './output-audit.js';
 import { zipSync, strToU8 } from 'fflate';
-import { textWidth, DEFAULT_STYLE, bounds, flattenShapes, shift } from './scene.js';
+import { printWidth, DEFAULT_STYLE, bounds, flattenShapes, shift } from './scene.js';
 
 const EMU = 36000; // 1mm
 const e = (mm) => Math.round(mm * EMU);
@@ -49,7 +49,7 @@ export function buildPptx(figs, opts = {}) {
       return `<p:sp><p:nvSpPr>${nv(it.name || it.t)}<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>${xfrm(it.x, it.y, Math.max(it.w, 0.01), Math.max(it.h, 0.01))}<a:prstGeom prst="${it.t}"><a:avLst/></a:prstGeom>${fillXml(it.fill)}${lnXml(it.stroke)}</p:spPr></p:sp>`;
     }
     if (it.t === 'text') {
-      const w = textWidth(it.str, it.size) + 1.2, h = it.size * 0.3528 * 1.3;
+      const w = printWidth(it.str, it.size) + 1.2, h = it.size * 0.3528 * 1.3;
       const x = it.anchor === 'l' ? it.x - 0.3 : it.anchor === 'r' ? it.x - w + 0.3 : it.x - w / 2;
       const y = it.v === 't' ? it.y : it.v === 'b' ? it.y - h : it.y - h / 2;
       const algn = { l: 'l', c: 'ctr', r: 'r' }[it.anchor];
@@ -61,8 +61,8 @@ export function buildPptx(figs, opts = {}) {
   }
 
   const M = 10; // 슬라이드 여백 mm
-  const keyW = opts.keyText ? Math.max(...opts.keyText.split('\n').map((l, i) => textWidth(l, i ? 9 : 11) + 3)) : 0;
-  const W = Math.max(...figs.map((f) => f.w), keyW) + 2 * M, H = Math.max(...figs.map((f) => f.h)) + 2 * M + 8;
+  const keyW = opts.keyText ? Math.max(...opts.keyText.split('\n').map((l, i) => printWidth(l, i ? 9 : 11) + 3)) : 0;
+  const W = Math.max(...figs.map(f => Math.max(f.w, printWidth(f.title || '', 9) + 1.2)), keyW) + 2 * M, H = Math.max(...figs.map((f) => f.h)) + 2 * M + 8;
   const slides = figs.map((f) => {
     id = 2;
     const moved = shift(flattenShapes(f.items), M, M + 8);
