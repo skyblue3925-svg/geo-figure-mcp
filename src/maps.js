@@ -1,4 +1,5 @@
 // 지도 → 장면 도형. 경계는 통계청 SGIS(한국)·Natural Earth(세계) 자료를 계산해 다각형으로 넣는다.
+import { pointLayout } from './label-layout.js';
 import { focusRegions, mapEdition, koreanPeriod, normalizeScope, resolveKoreanMap, mapError } from './korea.js';
 import fs from 'node:fs';
 import { resolveWorldMap, worldFrame, worldLetters, insetPlans, checkWorldOutput } from './world.js';
@@ -170,6 +171,36 @@ export function makeMap(spec, st) {
   return renderMap(spec, st).items;
 }
 
+// 전도에서만 가까운 관측점 묶음을 분리한다. 원래 위치는 사각형, 실제 기호는 확대도에 한 번만 표시한다.
+function pointInsets(points,proj,plans) {
+  const remaining=new Set(points);
+  for(const seed of points){
+    if(!remaining.has(seed)) continue;
+    const nearby=[seed];
+    for(let i=0;i<nearby.length;i++){
+      const {xy:[x,y]}=nearby[i];
+      for(const other of remaining){
+        if(other===seed) continue;
+        if(Math.hypot(x-other.xy[0],y-other.xy[1])<4){
+          nearby.push(other);
+          remaining.delete(other);
+        }
+      }
+    }
+    if(nearby.length===1) continue;
+    remaining.delete(seed);
+    const xs=nearby.map(t=>t.p.lon), ys=nearby.map(t=>t.p.lat);
+    const lon=(Math.max(...xs)+Math.min(...xs))/2, lat=(Math.max(...ys)+Math.min(...ys))/2;
+    const half=Math.max(4,(Math.max(...xs)-Math.min(...xs))*0.7,(Math.max(...ys)-Math.min(...ys))*0.875);
+    const west=Math.max(-180,Math.min(180-half*2,lon-half));
+    const north=Math.min(90,Math.max(-90+half*1.6,lat+half*0.8));
+    const bbox=[west,north-half*1.6,west+2*half,north];
+    const [x,y]=proj([west+half,north-half*0.8]);
+    plans.push({points:nearby.map(t=>t.p),g:[],x,y,radius:proj.scale()*half*0.8*Math.PI/180,bbox});
+  }
+  return [...remaining];
+}
+
 export function renderMap(spec, st = DEFAULT_STYLE, inset = false) {
   const LS = LABEL_STYLES.includes(spec.labelStyle) ? spec.labelStyle : (spec.labelBox ? 'box' : 'halo');
   let W = spec.width ?? st.width;
@@ -281,7 +312,7 @@ export function renderMap(spec, st = DEFAULT_STYLE, inset = false) {
   const entries = Object.keys(spec.labels ?? {}).map(anchor);
   const whole = isKorea ? !spec.within : frame.span > 60;
   const scale = (spec.scaleBar ?? !whole) ? scaleBar(proj,W,H,st) : null;
-  const legend = spec.legend?.length ? (spec.within || spec.bbox ? rowLegend(spec.legend,H,st) : classLegend(spec.legend,W,H,st)) : null;
+  const legend = spec.legend?.length ? (spec.within || spec.bbox ? rowLegend(spec.legend,H+(scale?7:0),st) : classLegend(spec.legend,W,H,st)) : null;
   const plans = [];
   if (!isKorea && !inset) {
     for (const n of Object.keys(spec.classes ?? {})) {
@@ -291,11 +322,14 @@ export function renderMap(spec, st = DEFAULT_STYLE, inset = false) {
   }
   // 지점 기호: 서로 겹치면 오른쪽 위 → 오른쪽 아래 → 왼쪽 위 → 왼쪽 아래 → 위 → 아래 순으로 비켜 놓는다
   const placed = [];
-  const pts = (spec.points || []).map((p) => ({ p, xy: proj([p.lon, p.lat]) })).filter((x) => x.xy);
+  let pts = (spec.points || []).map((p) => ({ p, xy: proj([p.lon, p.lat]) })).filter((x) => x.xy);
   for (const { p, xy: [x, y] } of pts) {
     if (![p.lon, p.lat, x, y].every(Number.isFinite) || Math.abs(p.lat) > 90 || Math.abs(p.lon) > 180 || x < -1e-7 || x > W+1e-7 || y < -1e-7 || y > H+1e-7)
       mapError('invalidMapPoint', '지도 범위를 벗어나거나 잘못된 지점 ' + (p.label ?? p.name ?? ''));
   }
+  if(!isKorea && !inset && !spec.bbox && pts.length>1) pts=pointInsets(pts,proj,plans);
+  const pins=pts.map(({p,xy:[x,y]},i)=>({x,y,r:0.8,label:p.label??i+1}));
+  const {scale:dotScale}=pointLayout(pins);
   const dots = pts.map(({ xy }) => [xy[0] - 1, xy[1] - 1, xy[0] + 1, xy[1] + 1]);
   {
     const occupied = [scale,legend].filter(Boolean).map(item=>{
@@ -308,7 +342,8 @@ export function renderMap(spec, st = DEFAULT_STYLE, inset = false) {
     placed.push(...result.used.slice(dots.length));
   }
   for (const [idx,{ p, xy }] of pts.entries()) {
-    const g = [S.dot(xy[0], xy[1], 0.8, { name: '점' })];
+    const g = [S.dot(xy[0], xy[1], 0.8*dotScale, { name: '점' })];
+    g[0].pointLabel=String(p.label ?? idx+1);
     if (p.label) {
       const w = printWidth(p.label, st.size + 1) + 1.8;
       const h = Math.max((st.size + 1) * 0.3528 * 1.45, LS === 'circle' ? w : 0);
@@ -338,22 +373,27 @@ export function renderMap(spec, st = DEFAULT_STYLE, inset = false) {
     items.push(S.group('흐름 화살표', arrows));
   }
   items.push(S.group('기호', labels));
-  if (scale) items.push(scale);
+  if (scale) {
+    const band=bounds([scale]);
+    if (band.y<H+0.45 || (legend && spec.bbox && bounds([legend]).y<band.y+band.h+0.45))
+      mapError('scaleClearance','축척과 지도 또는 범례 사이의 여백이 부족합니다.');
+    items.push(scale);
+  }
   if (legend) items.push(legend);
   if (plans.length) {
     const columns = Math.max(1,Math.min(plans.length,Math.floor(W/42)));
     const cell = Math.min(76,W/columns);
-    const top = H + (legend && spec.bbox ? 12 : 7);
-    for (const [i,{g,x,y,radius,bbox}] of plans.entries()) {
+    const top = H + (legend && spec.bbox ? 12 : 7) + (scale ? 7 : 0);
+    for (const [i,{g,x,y,radius,bbox,points}] of plans.entries()) {
       const title = plans.length === 1 ? '확대' : '확대 ' + (i+1);
-      const panel = renderMap({region:'world',width:cell-3,height:(cell-3)*0.8,bbox,
+      const panel = renderMap({region:'world',width:cell-3,height:(cell-3)*0.8,bbox,points,
         classes:Object.fromEntries(g.filter(e=>spec.classes?.[e.name]!=null).map(e=>[e.name,spec.classes[e.name]])),
         labels:Object.fromEntries(g.filter(e=>e.lab).map(e=>[e.name,e.lab])),
         graticule:0,scaleBar:false,labelStyle:LS},st,true);
       const left = (W-cell*columns)/2 + (i%columns)*cell + 1.5;
       const row = top + Math.floor(i/columns)*(cell*0.8+8);
       const width=cell-3, height=width*0.8;
-      const r = Math.max(radius,1.5);
+      const r = points ? radius : Math.max(radius,1.5);
       items.push(S.rect(x-r*1.25,y-r,r*2.5,r*2,{stroke:0.3,name:title+' 위치'}));
       if(plans.length>1) items.push(S.text(x,y-r-1.7,String(i+1),{size:st.small,halo:true}));
       items.push(S.group(title,[S.text(left+width/2,row-2.5,title,{size:st.small}),
@@ -402,14 +442,16 @@ function worldGrid(path, step, st) {
 }
 
 function scaleBar(proj, W, H, st) {
+  // 거리는 원래 지도 안에서 측정하고 표시는 지도 밖의 전용 띠에 둔다.
   const y = H - 3, x0 = 3;
   const a = proj.invert([x0, y]), b = proj.invert([x0 + 10, y]);
   const kmPer10 = (geoDistance(a, b) * 6371);
   const nice = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000].find((v) => (v / kmPer10) * 10 >= 8) || 1000;
   const len = (nice / kmPer10) * 10;
+  const base=H+5.5;
   return S.group('축척', [
-    S.line([[x0, y - 1], [x0, y], [x0 + len, y], [x0 + len, y - 1]], { stroke: 0.3, name: '축척 막대' }),
-    S.text(x0, y - 2.2, '0', { size: st.small - 1 }), S.text(x0 + len, y - 2.2, `${nice}km`, { size: st.small - 1 }),
+    S.line([[x0, base - 1], [x0, base], [x0 + len, base], [x0 + len, base - 1]], { stroke: 0.3, name: '축척 막대' }),
+    S.text(x0, base - 2.5, '0', { size: st.small - 1, name:'축척 숫자' }), S.text(x0 + len, base - 2.5, `${nice}km`, { size: st.small - 1, name:'축척 숫자' }),
   ]);
 }
 function rowLegend(labels, H, st) {
@@ -417,8 +459,8 @@ function rowLegend(labels, H, st) {
   let x = 0;
   labels.forEach((l, i) => {
     items.push(S.rect(x, H + 2, 3.2, 2.8, { fill: CLASS_FILLS[i], stroke: 0.2, name: `범례 칸 ${l}` }));
-    items.push(S.text(x + 4, H + 3.4, l, { size: st.small, anchor: 'l', name: `범례 ${l}` }));
-    x += 4 + textWidth(l, st.small) + 3;
+    items.push(S.text(x + 5, H + 3.4, l, { size: st.small, anchor: 'l', name: `범례 ${l}` }));
+    x += 5 + Math.max(printWidth(l,st.small),textWidth(l,st.small)) + 3;
   });
   return S.group('범례', items);
 }
@@ -428,7 +470,7 @@ function classLegend(labels, W, H, st) {
   labels.forEach((l, i) => {
     const y = H - 4 - (labels.length - 1 - i) * 4;
     items.push(S.rect(W - lw - 1, y - 1.4, 3.2, 2.8, { fill: CLASS_FILLS[i], stroke: 0.2, name: `범례 칸 ${l}` }));
-    items.push(S.text(W - lw + 3, y, l, { size: st.small, anchor: 'l', name: `범례 ${l}` }));
+    items.push(S.text(W - lw + 4.2, y, l, { size: st.small, anchor: 'l', name: `범례 ${l}` }));
   });
   return S.group('범례', items);
 }

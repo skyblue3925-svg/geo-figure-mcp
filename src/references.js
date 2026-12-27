@@ -4,21 +4,35 @@ import { randomBytes } from 'node:crypto';
 // random handle grants access to one entry, even when teachers share a login URL.
 export function referenceStore(limit, idBytes, now = Date.now) {
   const entries = new Map();
+  // ID의 유효 기간과 함께 폐기한다. 무거운 장면은 가장 최근 두 시안만 유지한다.
+  const drawings = new Map();
+  function drop(id) {
+    entries.delete(id);
+    drawings.delete(id);
+  }
   const ttl = 30 * 60 * 1000;
   function purge() {
     for (const [id, entry] of entries) {
       if (entry.expires > now()) break;
-      entries.delete(id);
+      drop(id);
     }
   }
   return {
     purge,
-    put(value) {
+    put(value, prepared) {
       purge();
-      if (entries.size >= limit) entries.delete(entries.keys().next().value);
+      if (entries.size >= limit) drop(entries.keys().next().value);
       const id = randomBytes(idBytes).toString('hex');
       entries.set(id, { value, expires: now() + ttl });
+      if (prepared) {
+        if (drawings.size >= 2) drawings.delete(drawings.keys().next().value);
+        drawings.set(id,prepared);
+      }
       return id;
+    },
+    drawings(id) {
+      purge();
+      return drawings.get(id);
     },
     get(id) {
       purge();

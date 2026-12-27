@@ -186,6 +186,17 @@ function saveQuestionPack({ figure, drawing, question, style, name, outDir, publ
 export function createServer({ remote = false, publish = null, references = createReferences(remote) } = {}) {
 const server = new McpServer({ name: 'geo-figure-mcp', version: PKG_VERSION }, { instructions: INSTRUCTIONS });
 const { previews, datasets } = references;
+function cacheable(drawings) {
+  let cost=0;
+  function count(item) {
+    cost+=16;
+    if(item.rings) for(const ring of item.rings) cost+=ring.length;
+    if(item.pts) cost+=item.pts.length;
+    if(item.items) item.items.forEach(count);
+  }
+  for(const drawing of drawings) drawing.items.forEach(count);
+  return cost<=100000;
+}
 const ok = (obj) => ({ content: [{ type: 'text', text: typeof obj === 'string' ? obj : JSON.stringify(obj) }] });
 const fail = (e) => ({ isError: true, content: [{ type: 'text', text: '오류: ' + (e.message || e) }] });
 const wrap = (fn) => async (a) => { try { return ok(await fn(a)); } catch (e) { return fail(e); } };
@@ -312,11 +323,12 @@ server.tool('get_source_table', '같은 시안의 그림에 사용한 자료표�
   return sourceTable(spec, audience);
 }));
 
-server.tool('check_figure', '행정구역·기호·글자 겹침·범례·색·무늬·건수·결측값·구성비·막대 축을 검산한다. 기존 이미지에 대해서는 판독한 관측값을 전달한다.', {
+server.tool('check_figure', '행정구역·점·기호·선·글자 겹침·범례·색·무늬·건수·결측값·구성비·막대 축을 검산한다. 기존 이미지에 대해서는 판독한 관측값을 전달한다.', {
   previewId: z.string().optional(),
   figures: figureSpecs.optional(),
+  responseMode,
   observations: auditObservations.optional().describe('PNG에서 판독한 fills, counts. 시간순 누적 건수는 cumulativeCounts:true'),
-}, wrap(async ({ previewId, figures, observations }) => {
+}, wrap(async ({ previewId, figures, observations, responseMode }) => {
   if ([previewId, figures, observations].filter(v => v !== undefined).length !== 1) {
     throw new Error('previewId, figures, observations 중 하나를 지정하세요.');
   }
@@ -325,7 +337,12 @@ server.tool('check_figure', '행정구역·기호·글자 겹침·범례·색·�
   if (!specs && !observations) throw new Error('시안 ID가 없거나 만료되었습니다.');
   // 시안 ID는 불변이다. 모든 그림을 검산한 정상 시안만 재사용한다.
   // 편집은 새 ID를 발급하며 저장 시 두 문서의 검산은 항상 실행한다.
-  if (preview?.passedAudit) return { ...preview.passedAudit, source:'spec' };
+  const result = audit => {
+    const issueCount=audit.issues.length;
+    if(responseMode==='compact') return issueCount ? {issueCount,issues:audit.issues} : {issueCount};
+    return { ...audit, issueCount, source: observations ? 'observations' : 'spec' };
+  };
+  if (preview?.passedAudit) return result(preview.passedAudit);
   const st = preview?.st ?? loadStyle();
   const project = requestMaps(st);
   const audit = auditFigureData(specs ?? [], observations, project);
@@ -339,7 +356,7 @@ server.tool('check_figure', '행정구역·기호·글자 겹침·범례·색·�
       audit.issues.push({code:err.code || 'invalidLayout',where:'그림 ' + (i+1),message:err.message});
     }
   }
-  return { ...audit, issueCount:audit.issues.length, source: observations ? 'observations' : 'spec' };
+  return result(audit);
 }));
 
 function registerQuestionTool({ name, schema, check }, description, choiceDescription) {
@@ -430,7 +447,7 @@ server.tool('make_figures', '그림 명세로 PPTX·HWPX 파일을 만든다. �
   }
   a.formats ??= question ? ['hwpx'] : ['pptx', 'hwpx'];
   let { figures, style } = a;
-  let st;
+  let st, prepared;
   if (a.previewId !== undefined) {
     if (figures !== undefined || style !== undefined) throw new Error('previewId는 figures 또는 style과 함께 쓸 수 없습니다. 명세를 바꾸려면 새 시안을 만드세요.');
     const preview = previews.get(a.previewId);
@@ -440,6 +457,7 @@ server.tool('make_figures', '그림 명세로 PPTX·HWPX 파일을 만든다. �
     if (a.labelStyle && preview.compareIndex < 0) throw new Error('labelStyle은 기호 비교 시안 ID와 함께 쓸 수 있습니다.');
     if (preview.compareIndex >= 0 && !a.labelStyle) throw new Error('기호 비교 시안에서는 교사가 선택한 labelStyle을 지정하세요.');
     ({ figures, style, st } = preview);
+    if (preview.passedAudit && !a.labelStyle) prepared=previews.drawings?.(a.previewId);
     if (a.labelStyle) figures = figures.map((f, i) => i === preview.compareIndex ? withLabelStyle(f, a.labelStyle) : f);
   } else if (!figures || a.labelStyle !== undefined) {
     throw new Error('figures 또는 previewId를 보내세요. labelStyle은 지도 명세 안에 지정할 수 있습니다.');
@@ -447,11 +465,11 @@ server.tool('make_figures', '그림 명세로 PPTX·HWPX 파일을 만든다. �
   if (remote && figures.length > 12) throw new Error('한 번에 그림은 12장까지 만들 수 있습니다.');
   st ??= { ...loadStyle(), ...style };
   const project = requestMaps(st);
-  requireCleanFigureData(figures, project);
+  if (!prepared) requireCleanFigureData(figures, project);
   const safe = String(a.name || '지리자료').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60);
   if (a.questionPack) {
     if (remote && !publish) throw new Error('원격 파일 게시 설정을 확인하세요.');
-    const pack = saveQuestionPack({ figure: figures[0], drawing: await makeFigure(figures[0], st, project), question,
+    const pack = saveQuestionPack({ figure: figures[0], drawing: prepared?.[0] ?? await makeFigure(figures[0], st, project), question,
       style: st, name: safe.replace(/\.{2,}/g, '_'), outDir: a.outDir || OUT, publish: remote ? publish : null });
     if (a.responseMode === 'compact') return pack;
     return { ...pack, files: [pack.studentHwpx, pack.teacherCsv], ...(remote ? { expires: publish.keepText } : {}) };
@@ -464,7 +482,8 @@ server.tool('make_figures', '그림 명세로 PPTX·HWPX 파일을 만든다. �
   const figs = [];
   const documentFormats = a.formats.filter(format => format !== 'csv');
   if (documentFormats.length) {
-    for (const f of figures) figs.push(await makeFigure(f, st, project));
+    if (prepared) figs.push(...prepared);
+    else for (const f of figures) figs.push(await makeFigure(f, st, project));
   }
   const suffix = audience === 'teacher' ? '교사용' : '학생용';
   const docName = a.appendTable || a.audience ? safe + '_' + suffix : safe;
@@ -497,6 +516,7 @@ server.tool('preview_figures', '파일을 만들기 전 PNG 시안을 보여 준
   climate: climateFigure.optional().describe('기후 dataId로 지점 지도와 월별 기온·강수량 비교 그래프 생성'),
   edit: editFields.extend({ previewId: z.string() }).optional().describe('기존 시안의 범례·기호를 수정한다'),
   ...(remote ? {} : { saved: savedEdit.optional().describe('로컬 설계도에서 범례·기호만 수정. figures 대신 사용') }),
+  responseMode,
   compareLabelStyles: z.boolean().optional().describe('true면 첫 지도에 기호 스타일 4개를 비교'),
   style: figureStyle.optional(),
 }, async (a) => {
@@ -534,9 +554,12 @@ server.tool('preview_figures', '파일을 만들기 전 PNG 시안을 보여 준
       ? Object.entries(LABEL_NAMES).map(([label, cap]) => ({ cap, spec: withLabelStyle(figures[compareIndex], label) }))
       : figures.slice(0, 6).map(caption);
     const project = requestMaps(st);
+    const drawings=[];
     for (const { cap, spec } of list) {
       const fig = await makeFigure(spec, st, project);
-      content.push({ type: 'text', text: cap }, { type: 'image', mimeType: 'image/png', data: Buffer.from(renderPng(fig, { width: 800 })).toString('base64') });
+      drawings.push(fig);
+      if(a.responseMode!=='compact' || list.length>1) content.push({ type: 'text', text: cap });
+      content.push({ type: 'image', mimeType: 'image/png', data: Buffer.from(renderPng(fig, { width: 800 })).toString('base64') });
     }
     let how = compareIndex >= 0 ? '기호 ①~④ 중 하나를 고르세요(halo·plain·box·circle).' : '교사 확인 후 파일을 만드세요.';
     const allFiguresShown = compareIndex >= 0 ? figures.length === 1 : list.length === figures.length;
@@ -548,8 +571,10 @@ server.tool('preview_figures', '파일을 만들기 전 PNG 시안을 보여 준
     if (list.length && (savedIndex !== undefined || allFiguresShown) && canReuse) {
       const layoutChecked = allFiguresShown && compareIndex < 0;
       const passedAudit = layoutChecked && !audit.issueCount ? audit : undefined;
-      const id = previews.put({ figures, style, st, compareIndex, layoutChecked, passedAudit });
+      const id = previews.put({ figures, style, st, compareIndex, layoutChecked, passedAudit },
+        passedAudit && cacheable(drawings) ? drawings : undefined);
       how += '\npreviewId: ' + id + '\nmake_figures에 figures 대신 이 ID를 보내세요.';
+      if (a.responseMode==='compact' && passedAudit) how='previewId: '+id;
       if (compareIndex >= 0) how += ' 선택한 labelStyle도 보내세요.';
       if (a.saved) how += ' 저장할 때 새 파일 이름과 출력 형식을 지정하세요.';
       if (a.saved?.labels || a.edit?.labels) how += ' 연결된 그래프 기호와 지역 대응표도 함께 갱신됩니다. 직접 작성한 해설은 확인하세요.';

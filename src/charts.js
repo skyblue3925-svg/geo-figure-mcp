@@ -1,4 +1,5 @@
 // 수능형 그래프 → 장면 도형. 눈금선 최소, 장식 없음, 흑백 구분, 범례는 그래프 위.
+import { pointLayout } from './label-layout.js';
 import { S, SERIES_FILLS, DEFAULT_STYLE, printWidth, textWidth } from './scene.js';
 
 export function niceTicks(min, max, n = 5) {
@@ -18,8 +19,8 @@ function legend(series, x, y, st, fills = SERIES_FILLS) {
   let cx = x;
   series.forEach((s, i) => {
     items.push(S.rect(cx, y - 1.4, 2.8, 2.8, { fill: s.fill || fills[i % fills.length], stroke: 0.2, name: `범례 칸 ${s.name}` }));
-    items.push(S.text(cx + 3.6, y, s.name, { size: st.small, anchor: 'l', name: `범례 ${s.name}` }));
-    cx += 3.6 + textWidth(s.name, st.small) + 3;
+    items.push(S.text(cx + 4.7, y, s.name, { size: st.small, anchor: 'l', name: `범례 ${s.name}` }));
+    cx += 4.7 + Math.max(textWidth(s.name, st.small), printWidth(s.name, st.small)) + 3;
   });
   return S.group('범례', items);
 }
@@ -134,7 +135,7 @@ export function barChart(spec, st = DEFAULT_STYLE) {
 
 // 산점도·버블. spec: { points:[{label,x,y,size?}], xLabel, yLabel, xTicks?, yTicks?, sizeLabel }
 export function scatterChart(spec, st = DEFAULT_STYLE) {
-  const W = spec.width || st.width, H = spec.height || 62;
+  let W = spec.width || st.width, H = spec.height || 62;
   const L = 11, T = 6, B = 10, R = 4;
   const xs = spec.points.map((p) => +p.x), ys = spec.points.map((p) => +p.y);
   const pad = (a, b) => [a - (b - a) * 0.08, b + (b - a) * 0.08];
@@ -142,16 +143,24 @@ export function scatterChart(spec, st = DEFAULT_STYLE) {
   const yt = spec.yTicks || niceTicks(...pad(Math.min(...ys), Math.max(...ys)), 5);
   const sx = (v) => L + ((v - xt[0]) / (xt.at(-1) - xt[0])) * (W - R - L);
   const sy = (v) => H - B - ((v - yt[0]) / (yt.at(-1) - yt[0])) * (H - B - T);
+  const smax = Math.max(...spec.points.map(p=>+p.size||0));
+  const pins=spec.points.map(p=>({label:p.label,x:sx(+p.x),y:sy(+p.y),
+    r:p.size ? 1+4*Math.sqrt(+p.size/smax) : 0.9,stroke:p.size?0.25:0}));
+  if(pins.some(p=>![p.x,p.y,p.r].every(Number.isFinite))) throw new Error('산점도 좌표, 눈금, 크기를 확인하세요.');
+  // 한 장에 들어가는 범위에서 플롯만 같은 비율로 키운다. 축 눈금과 수치는 고정한다.
+  const {zoom,scale}=pointLayout(pins,Math.max(1,Math.min(221/(W-L-R),139/(H-T-B))));
+  W=L+R+(W-L-R)*zoom;
+  H=T+B+(H-T-B)*zoom;
   const items = [yAxis(L, H - B, T, yt, sy, st, spec.yLabel)];
   const xa = [S.line([[L, H - B], [W - R, H - B]], { stroke: st.line, name: '축' })];
   for (const t of xt) { xa.push(S.line([[sx(t), H - B], [sx(t), H - B + 1]], { stroke: st.line, name: '눈금' })); xa.push(S.text(sx(t), H - B + 3, fmt(t), { size: st.small, name: '눈금 값' })); }
   if (spec.xLabel) xa.push(S.text(W - R, H - B + 6.8, spec.xLabel, { size: st.small, anchor: 'r', name: '가로축 이름' }));
   items.push(S.group('가로축', xa));
-  const smax = Math.max(...spec.points.map((p) => +p.size || 0));
-  spec.points.forEach((p) => {
-    const r = p.size ? 1 + 4 * Math.sqrt(+p.size / smax) : 0.9;
+  spec.points.forEach((p,i) => {
+    const r = pins[i].r*scale;
     const cx = sx(+p.x), cy = sy(+p.y);
     const g = [p.size ? S.ellipse(cx - r, cy - r, 2 * r, 2 * r, { fill: { k: 'solid', gray: '#D9D9D9' }, stroke: 0.25, name: '원' }) : S.dot(cx, cy, r, { name: '점' })];
+    g[0].pointLabel=String(p.label ?? i+1);
     g.push(S.text(cx + r + 0.8, cy - r * 0.3 - 0.6, p.label, { size: st.size, bold: true, anchor: 'l', name: `기호 ${p.label}` }));
     items.push(S.group(`점 ${p.label}`, g));
   });
@@ -200,8 +209,11 @@ export function deviationChart(spec, st = DEFAULT_STYLE) {
 
 // 인구 피라미드. spec: { groups:[연령 라벨(아래→위)], male[], female[], unit:'%' }
 export function pyramidChart(spec, st = DEFAULT_STYLE) {
-  const W = spec.width || 60, H = spec.height || 50, mid = W / 2, gap = 7, B = 7, T = 5;
-  const n = spec.groups.length, bh = (H - B - T) / n;
+  const B=7, T=5, n=spec.groups.length, every=spec.labelEvery||2;
+  const gap=Math.max(7,...spec.groups.filter((_,i)=>i%every===0).map(g=>printWidth(g,st.small-1)+2.8));
+  const W=Math.max(spec.width||60,gap+28), mid=W/2;
+  const H=Math.max(spec.height||50,B+T+n*((st.small-1)*0.3528*1.24+0.5)/every);
+  const bh=(H-B-T)/n;
   const vmax = spec.max || Math.max(...spec.male, ...spec.female);
   const ticks = niceTicks(0, vmax, 3);
   const sw = (v) => (v / ticks.at(-1)) * (mid - gap / 2 - 2);
@@ -222,8 +234,17 @@ export function pyramidChart(spec, st = DEFAULT_STYLE) {
 
 // 삼각 그래프. spec: { points:[{label,a,b,c}], names:[a,b,c] } — a 아래왼쪽, b 위, c 아래오른쪽 꼭짓점 (합 100)
 export function triangleChart(spec, st = DEFAULT_STYLE) {
-  const s = spec.side || 55, h = (s * Math.sqrt(3)) / 2, ox = 22, oy = 6;
+  const ox=22, oy=6;
+  let s=spec.side||55, h=s*Math.sqrt(3)/2;
   const P = (_a, b, c) => [ox + s * (c / 100) + s * 0.5 * (b / 100), oy + h - h * (b / 100)];
+  const pins=spec.points.flatMap(p=>{
+    const {components,valid}=triangleData(p);
+    if(!valid) return [];
+    const [x,y]=P(...components);
+    return [{x,y,r:0.9,label:p.label,components}];
+  });
+  const {zoom,scale}=pointLayout(pins,Math.max(1,154/s));
+  s*=zoom; h*=zoom;
   const items = [S.poly([[P(100, 0, 0), P(0, 100, 0), P(0, 0, 100)]], { stroke: st.line, name: '삼각형' })];
   const grid = [];
   for (let k = 20; k < 100; k += 20) {
@@ -248,12 +269,12 @@ export function triangleChart(spec, st = DEFAULT_STYLE) {
   items.push(S.text(mb[0], mb[1] + 6, `← ${na}(${u})`, { size: st.small, name: `축 ${na}` }));
   items.push(S.text(ml[0] - 7, ml[1], `${nb}(${u}) ↑`, { size: st.small, anchor: 'r', name: `축 ${nb}` }));
   items.push(S.text(mr[0] + 7, mr[1], `↓ ${nc}(${u})`, { size: st.small, anchor: 'l', name: `축 ${nc}` }));
-  spec.points.forEach((p) => {
-    const { components, valid } = triangleData(p);
-    if (!valid) return;
-    const [x, y] = P(...components);
-    items.push(S.group('점 ' + p.label, [S.dot(x, y, 0.9), S.text(x + 1.6, y - 1.6, p.label, { size: st.size, bold: true, anchor: 'l' })]));
-  });
+  for(const {label,components} of pins){
+    const [x,y]=P(...components);
+    const dot=S.dot(x,y,0.9*scale,{name:'점'});
+    dot.pointLabel=String(label);
+    items.push(S.group('점 '+label,[dot,S.text(x+1.6,y-1.6,label,{size:st.size,bold:true,anchor:'l',name:'기호 '+label})]));
+  }
   return items;
 }
 
