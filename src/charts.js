@@ -148,7 +148,23 @@ export function scatterChart(spec, st = DEFAULT_STYLE) {
     r:p.size ? 1+4*Math.sqrt(+p.size/smax) : 0.9,stroke:p.size?0.25:0}));
   if(pins.some(p=>![p.x,p.y,p.r].every(Number.isFinite))) throw new Error('산점도 좌표, 눈금, 크기를 확인하세요.');
   // 한 장에 들어가는 범위에서 플롯만 같은 비율로 키운다. 축 눈금과 수치는 고정한다.
-  const {zoom,scale}=pointLayout(pins,Math.max(1,Math.min(221/(W-L-R),139/(H-T-B))));
+  // Keep x coordinates and tick ranges. Solve the minimum vertical separation at print width.
+  if (st.printColumn) {
+    const minScale=Math.max(0,...pins.map(p=>Math.min(1,0.35/p.r)));
+    let stretch=1;
+    for (let i=0;i<pins.length;i++) for (let j=0;j<i;j++) {
+      const a=pins[i],b=pins[j];
+      const gap=minScale*(a.r+b.r)+0.36+(a.stroke+b.stroke)/2;
+      const dy2=gap**2-(a.x-b.x)**2;
+      if (dy2>0) stretch=Math.max(stretch,Math.sqrt(dy2)/Math.abs(a.y-b.y));
+    }
+    if (stretch>1 && stretch*(H-T-B)<350) {
+      H=T+B+(H-T-B)*stretch;
+      for (const [i,p] of pins.entries()) p.y=sy(+spec.points[i].y);
+    }
+  }
+  const {zoom,scale}=st.printColumn ? pointLayout(pins,1,0.35,0.35)
+    : pointLayout(pins,Math.max(1,Math.min(221/(W-L-R),139/(H-T-B))));
   W=L+R+(W-L-R)*zoom;
   H=T+B+(H-T-B)*zoom;
   const items = [yAxis(L, H - B, T, yt, sy, st, spec.yLabel)];
@@ -243,7 +259,7 @@ export function triangleChart(spec, st = DEFAULT_STYLE) {
     const [x,y]=P(...components);
     return [{x,y,r:0.9,label:p.label,components}];
   });
-  const {zoom,scale}=pointLayout(pins,Math.max(1,154/s));
+  const {zoom,scale}=st.printColumn ? pointLayout(pins,1,0.24,0.33) : pointLayout(pins,Math.max(1,154/s));
   s*=zoom; h*=zoom;
   const items = [S.poly([[P(100, 0, 0), P(0, 100, 0), P(0, 0, 100)]], { stroke: st.line, name: '삼각형' })];
   const grid = [];
@@ -255,7 +271,7 @@ export function triangleChart(spec, st = DEFAULT_STYLE) {
   items.push(S.group('눈금선', grid));
   const [na, nb, nc] = spec.names || spec.axes || ['A', 'B', 'C'];
   const u = spec.unit || '%';
-  const fs = st.small - 1.5;
+  const fs = st.printColumn ? Math.max(6,st.small-1.5) : st.small - 1.5;
   // 눈금 숫자: a(왼쪽 아래 꼭짓점이 100)는 아랫변, b(위 꼭짓점이 100)는 왼쪽 변, c(오른쪽 아래 꼭짓점이 100)는 오른쪽 변에 적는다
   for (let k = 0; k <= 100; k += 20) {
     const pa = P(k, 0, 100 - k); items.push(S.text(pa[0], pa[1] + 2.2, String(k), { size: fs, name: `눈금 ${na} ${k}` }));

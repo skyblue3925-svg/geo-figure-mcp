@@ -1,3 +1,4 @@
+import { printSheets, printPreviews } from './print-layout.js';
 import { auditFigureData, auditObservations, requireCleanFigureData } from './figure-audit.js';
 import { BATCH_TOOL, batchItems, exportCheckedBatch, questionDocument, questionTypes } from './batch-question.js';
 // geo-figure-mcp 도구 정의 — 로컬(stdio)·원격(HTTP) 공용. createServer({ remote, publish }) 로 만든다.
@@ -55,6 +56,7 @@ const INSTRUCTIONS = [
   '행정구역 판은 자료 연도에 맞춘다. 정답표는 로컬 파일 마지막 장 또는 원격 응답에 둔다.',
   '내장 한국 통계 지도+막대는 find_data(asReference:true) → preview_figures(linked) → make_figures(previewId). 시안 기호는 preview_figures(edit)로 바꾼다.',
   '5지선다는 check_regional_question 또는 check_climate_question에 previewId, choices, responseMode:"compact"를 보내 검산한다. 선지별 근거는 get_question_review(questionId)로 조회한다.',
+  '2단 시험지는 preview_figures에 paper(A3/B4/A4)를 지정하고 check_figure와 make_figures에서 previewId를 재사용한다.',
   '그림 검산 경고는 check_figure(previewId)로 본다. 순서·기호 변경 후에는 이전 questionId를 previousQuestionId로 보내 새 시안을 검산한다.',
   '확인한 시안의 문항 여러 개는 check_questions_batch로 검산해 학생용 HWPX를 한 번에 저장한다.',
   '검산 후 같은 previewId와 questionId로 학생용 HWPX를 만든다. 교사용 원자료 CSV도 필요하면 questionPack:true, responseMode:"compact"로 두 파일을 함께 받는다.',
@@ -64,6 +66,7 @@ const INSTRUCTIONS = [
 const MAX_DATA_BYTES = 256 * 1024;
 const MAX_PREVIEW_SPEC_BYTES = 64 * 1024;
 const MAX_SAVED_SPEC_BYTES = 512 * 1024;
+const printFormat = z.enum(['A3','B4','A4']).optional().describe('세로 2단 시험지. B4 257×364mm');
 const figureSpecs = z.array(z.object({ title: z.string().optional() }).passthrough());
 const figureStyle = z.object({ font: z.string().optional(), fontPptx: z.string().optional(), size: z.number().optional(), small: z.number().optional(), width: z.number().optional() });
 const LABEL_NAMES = { halo: '① 흰 테두리(기본)', plain: '② 바탕 없음', box: '③ 네모 흰 바탕', circle: '④ 작은 원 흰 바탕' };
@@ -130,7 +133,7 @@ function editSavedMap(edit) {
   const saved = JSON.parse(fs.readFileSync(source, 'utf8'));
   const figures = figureSpecs.min(1).parse(saved.figures);
   const style = figureStyle.optional().parse(saved.style);
-  return { ...editMap(figures, edit), style };
+  return { ...editMap(figures, edit), style, paper:printFormat.parse(saved.paper) };
 }
 
 function editMap(sourceFigures, { figure, part, legend, labelStyle, labels }) {
@@ -195,7 +198,8 @@ function cacheable(drawings) {
     if(item.items) item.items.forEach(count);
   }
   for(const drawing of drawings) drawing.items.forEach(count);
-  return cost<=100000;
+  // Keep the remote cache bounded. Local print batches can reuse all 24 drawings.
+  return cost<=(!remote && drawings[0]?.paper ? 200000 : 100000);
 }
 const ok = (obj) => ({ content: [{ type: 'text', text: typeof obj === 'string' ? obj : JSON.stringify(obj) }] });
 const fail = (e) => ({ isError: true, content: [{ type: 'text', text: '오류: ' + (e.message || e) }] });
@@ -326,26 +330,40 @@ server.tool('get_source_table', '같은 시안의 그림에 사용한 자료표�
 server.tool('check_figure', '행정구역·점·기호·선·글자 겹침·범례·색·무늬·건수·결측값·구성비·막대 축을 검산한다. 기존 이미지에 대해서는 판독한 관측값을 전달한다.', {
   previewId: z.string().optional(),
   figures: figureSpecs.optional(),
+  paper: printFormat,
   responseMode,
   observations: auditObservations.optional().describe('PNG에서 판독한 fills, counts. 시간순 누적 건수는 cumulativeCounts:true'),
-}, wrap(async ({ previewId, figures, observations, responseMode }) => {
+}, wrap(async ({ previewId, figures, observations, responseMode, paper }) => {
   if ([previewId, figures, observations].filter(v => v !== undefined).length !== 1) {
     throw new Error('previewId, figures, observations 중 하나를 지정하세요.');
   }
   const preview = previewId === undefined ? null : previews.get(previewId);
   const specs = previewId === undefined ? figures : preview?.figures;
   if (!specs && !observations) throw new Error('시안 ID가 없거나 만료되었습니다.');
+  if (paper && observations) throw new Error('인쇄 검산에는 그림 명세나 시안 ID가 필요합니다.');
+  paper ??= preview?.paper;
+  if (paper && remote && specs.length>12) throw new Error('한 번에 그림은 12장까지 만들 수 있습니다.');
   // 시안 ID는 불변이다. 모든 그림을 검산한 정상 시안만 재사용한다.
   // 편집은 새 ID를 발급하며 저장 시 두 문서의 검산은 항상 실행한다.
   const result = audit => {
     const issueCount=audit.issues.length;
-    if(responseMode==='compact') return issueCount ? {issueCount,issues:audit.issues} : {issueCount};
+    if(responseMode==='compact') return {issueCount,...(issueCount?{issues:audit.issues}:{}),...(audit.print?{print:audit.print}:{})};
     return { ...audit, issueCount, source: observations ? 'observations' : 'spec' };
   };
-  if (preview?.passedAudit) return result(preview.passedAudit);
+  if (preview?.passedAudit && paper===preview.paper) return result(preview.passedAudit);
   const st = preview?.st ?? loadStyle();
   const project = requestMaps(st);
   const audit = auditFigureData(specs ?? [], observations, project);
+  if (paper) {
+    if (!audit.issueCount) try {
+      if (specs.some(f=>(f.parts||[f]).some(p=>(p.map?.type==='contour'&&!p.map.grid)||(p.chart?.type==='profile'&&!p.chart.points)))) {
+        throw new Error('지형 인쇄 검산에는 grid 또는 points가 필요합니다.');
+      }
+      const sheets=await printSheets(specs,st,paper,project);
+      audit.print={paper,pages:sheets.length};
+    } catch(e) { audit.issues.push({code:e.code||'printLayout',message:e.message}); }
+    return result(audit);
+  }
   // 명시적 검산만 배치까지 재현한다. 외부 지형 자료를 다시 요청하지 않는다.
   if (!audit.issueCount && specs && !preview?.layoutChecked) for (const [i, spec] of specs.entries()) {
     if ((spec.parts || [spec]).some(p => (p.map?.type === 'contour' && !p.map.grid) ||
@@ -417,6 +435,7 @@ server.tool('get_question_review', '검산한 문항의 선지·정오·수치 �
 }));
 
 server.tool('make_figures', '그림 명세로 PPTX·HWPX 파일을 만든다. 만들기 전에 교사에게 계획 요약을 보여 주고 확인을 받았는지 먼저 확인한다. 명세 작성법은 guide.', {
+  paper: printFormat,
   figures: figureSpecs.optional().describe('그림 명세 목록. guide의 spec 참고'),
   previewId: z.string().optional().describe('확인한 시안 ID. figures 대신 사용'),
   questionId: z.string().optional().describe('검산한 학생용 5지선다 HWPX. 검산 도구의 ID와 같은 previewId를 지정'),
@@ -456,6 +475,8 @@ server.tool('make_figures', '그림 명세로 PPTX·HWPX 파일을 만든다. �
     }
     if (a.labelStyle && preview.compareIndex < 0) throw new Error('labelStyle은 기호 비교 시안 ID와 함께 쓸 수 있습니다.');
     if (preview.compareIndex >= 0 && !a.labelStyle) throw new Error('기호 비교 시안에서는 교사가 선택한 labelStyle을 지정하세요.');
+    if (a.paper && a.paper!==preview.paper) throw new Error('판형 변경은 preview_figures에 previewId와 paper를 넣어 확인하세요.');
+    a.paper=preview.paper;
     ({ figures, style, st } = preview);
     if (preview.passedAudit && !a.labelStyle) prepared=previews.drawings?.(a.previewId);
     if (a.labelStyle) figures = figures.map((f, i) => i === preview.compareIndex ? withLabelStyle(f, a.labelStyle) : f);
@@ -463,6 +484,7 @@ server.tool('make_figures', '그림 명세로 PPTX·HWPX 파일을 만든다. �
     throw new Error('figures 또는 previewId를 보내세요. labelStyle은 지도 명세 안에 지정할 수 있습니다.');
   }
   if (remote && figures.length > 12) throw new Error('한 번에 그림은 12장까지 만들 수 있습니다.');
+  if(a.paper && (question || a.appendTable)) throw new Error('2단 인쇄는 그림용입니다. 문항과 부록은 별도 저장하세요.');
   st ??= { ...loadStyle(), ...style };
   const project = requestMaps(st);
   if (!prepared) requireCleanFigureData(figures, project);
@@ -483,13 +505,14 @@ server.tool('make_figures', '그림 명세로 PPTX·HWPX 파일을 만든다. �
   const documentFormats = a.formats.filter(format => format !== 'csv');
   if (documentFormats.length) {
     if (prepared) figs.push(...prepared);
+    else if(a.paper) figs.push(...await printSheets(figures,st,a.paper,project));
     else for (const f of figures) figs.push(await makeFigure(f, st, project));
   }
   const suffix = audience === 'teacher' ? '교사용' : '학생용';
   const docName = a.appendTable || a.audience ? safe + '_' + suffix : safe;
   const dir = remote ? publish.newDir() : (a.outDir || OUT);
   const answerKey = [a.answerKey, figureAnswerKey(figures)].filter(Boolean).join('\n') || undefined;
-  const keepKeyInChat = !!question || remote || ((wantsTable || a.audience) && audience === 'student');
+  const keepKeyInChat = !!a.paper || !!question || remote || ((wantsTable || a.audience) && audience === 'student');
   const paths = exportFigures(figs, { outDir: dir, name: docName, formats: documentFormats, question,
     answerKey: keepKeyInChat ? undefined : answerKey, tables: a.appendTable ? tables : undefined, style: st });
   if (wantsCsv) {
@@ -504,13 +527,15 @@ server.tool('make_figures', '그림 명세로 PPTX·HWPX 파일을 만든다. �
   let specFile = null;
   if (!remote && documentFormats.length) {
     specFile = path.join(dir, docName + '.geo-figure.json');
-    fs.writeFileSync(specFile, JSON.stringify({ name: docName, formats: documentFormats, style, answerKey: a.answerKey, figures }, null, 1));
+    fs.writeFileSync(specFile, JSON.stringify({ name: docName, formats: documentFormats, style, paper:a.paper, answerKey: a.answerKey, figures }, null, 1));
   }
   if (a.responseMode === 'compact') return { files };
-  return { files, ...(updateNotice() ? { update: updateNotice() } : {}), ...(remote ? { expires: `내려받기 주소는 ${publish.keepText} 동안, 한 번만 열립니다(받으면 서버에서 바로 지움). 꼭 내려받아 저장하세요.` } : {}), ...(keepKeyInChat && answerKey ? { answerKey, answerKeyNote: '교사용 정답표입니다.' } : {}), sizes_mm: figs.map((f) => ({ title: f.title, w: round(f.w), h: round(f.h) })), ...(specFile ? { specFile } : {}), note: '그림마다 묶음 하나 — PPTX는 그룹 해제, HWPX는 개체 풀기를 한 번만 하면 시군구·기호·선·범례가 모두 따로 움직인다(도형 이름이 지역 이름). 범례 칸과 지역은 같은 무늬라 서식 복사로 단계를 바꿀 수 있다. 시안의 범례·기호는 preview_figures의 edit로 바꿀 수 있다.' };
+  return { files, ...(updateNotice() ? { update: updateNotice() } : {}), ...(remote ? { expires: `내려받기 주소는 ${publish.keepText} 동안, 한 번만 열립니다(받으면 서버에서 바로 지움). 꼭 내려받아 저장하세요.` } : {}), ...(keepKeyInChat && answerKey ? { answerKey, answerKeyNote: '교사용 정답표입니다.' } : {}), sizes_mm: figs.map((f) => ({ title: f.title, w: round(f.w), h: round(f.h) })), ...(specFile ? { specFile } : {}), note: a.paper ? '2단 시험지 · 쪽마다 묶음 하나 · 원래 크기 100%로 인쇄하세요.' : '그림마다 묶음 하나 — PPTX는 그룹 해제, HWPX는 개체 풀기를 한 번만 하면 시군구·기호·선·범례가 모두 따로 움직인다(도형 이름이 지역 이름). 범례 칸과 지역은 같은 무늬라 서식 복사로 단계를 바꿀 수 있다. 시안의 범례·기호는 preview_figures의 edit로 바꿀 수 있다.' };
 }));
 
 server.tool('preview_figures', '파일을 만들기 전 PNG 시안을 보여 준다. 기호 비교가 필요하면 compareLabelStyles:true를 쓴다. previewId는 make_figures에서 재사용할 수 있다.', {
+  paper: printFormat,
+  previewId: z.string().optional().describe('같은 자료의 판형만 변경할 때 paper와 지정'),
   figures: figureSpecs.optional().describe('make_figures와 같은 그림 명세'),
   linked: linkedFigure.optional().describe('find_data의 dataId로 같은 통계의 지도와 막대를 함께 생성'),
   climate: climateFigure.optional().describe('기후 dataId로 지점 지도와 월별 기온·강수량 비교 그래프 생성'),
@@ -523,9 +548,14 @@ server.tool('preview_figures', '파일을 만들기 전 PNG 시안을 보여 준
   try {
     a = acceptFigureReference(a, { linked: linkedFigure, climate: climateFigure });
     let { figures, style } = a;
-    let savedIndex, inheritedStyle;
-    const inputs = [figures, a.saved, a.linked, a.climate, a.edit].filter(v => v !== undefined);
+    let savedIndex, inheritedStyle, paper=a.paper;
+    const inputs = [figures, a.saved, a.linked, a.climate, a.edit, a.previewId].filter(v => v !== undefined);
     if (inputs.length !== 1) throw new Error('figures, linked, climate, edit 또는 로컬 saved 중 하나만 지정하세요.');
+    if (a.previewId!==undefined) {
+      const previous=previews.get(a.previewId);
+      if (!previous || !paper || style || previous.compareIndex>=0) throw new Error('기존 일반 시안 ID와 paper만 지정하세요.');
+      ({figures,style,st:inheritedStyle}=previous);
+    }
     if (a.linked || a.climate) {
       const entry = datasets.get((a.linked || a.climate).dataId);
       if (!entry) throw new Error('통계 ID가 만료되었거나 없습니다. find_data를 다시 호출하세요.');
@@ -540,10 +570,13 @@ server.tool('preview_figures', '파일을 만들기 전 PNG 시안을 보여 준
       ({ figures, index: savedIndex } = editMap(previous.figures, a.edit));
       style = previous.style;
       inheritedStyle = previous.st;
+      paper ??= previous.paper;
     }
     if (a.saved) {
       if (figures || style || a.compareLabelStyles) throw new Error('saved는 figures, style, 기호 비교와 함께 쓸 수 없습니다.');
-      ({ figures, style, index: savedIndex } = editSavedMap(a.saved));
+      const saved=editSavedMap(a.saved);
+      ({ figures, style, index: savedIndex } = saved);
+      paper ??= saved.paper;
     }
     if (!figures) throw new Error('figures 또는 saved를 지정하세요.');
     const st = inheritedStyle || { ...loadStyle(), ...style };
@@ -554,24 +587,30 @@ server.tool('preview_figures', '파일을 만들기 전 PNG 시안을 보여 준
       ? Object.entries(LABEL_NAMES).map(([label, cap]) => ({ cap, spec: withLabelStyle(figures[compareIndex], label) }))
       : figures.slice(0, 6).map(caption);
     const project = requestMaps(st);
-    const drawings=[];
-    for (const { cap, spec } of list) {
+    if(paper && (a.compareLabelStyles || (remote && figures.length>12))) throw new Error('2단은 기호 비교를 끄고 원격에서는 그림 12장 이내로 지정하세요.');
+    const drawings=paper ? await printSheets(figures,st,paper,project) : [];
+    if(paper) {
+      for(const view of printPreviews(drawings,a.responseMode==='compact')) {
+        content.push({type:'image',mimeType:'image/png',data:Buffer.from(renderPng(view,{width:view.pixels})).toString('base64')});
+      }
+    } else for (const { cap, spec } of list) {
       const fig = await makeFigure(spec, st, project);
       drawings.push(fig);
       if(a.responseMode!=='compact' || list.length>1) content.push({ type: 'text', text: cap });
       content.push({ type: 'image', mimeType: 'image/png', data: Buffer.from(renderPng(fig, { width: 800 })).toString('base64') });
     }
     let how = compareIndex >= 0 ? '기호 ①~④ 중 하나를 고르세요(halo·plain·box·circle).' : '교사 확인 후 파일을 만드세요.';
-    const allFiguresShown = compareIndex >= 0 ? figures.length === 1 : list.length === figures.length;
+    const allFiguresShown = !!paper || (compareIndex >= 0 ? figures.length === 1 : list.length === figures.length);
     const maxBytes = a.saved ? MAX_SAVED_SPEC_BYTES : MAX_PREVIEW_SPEC_BYTES;
     const canReuse = Buffer.byteLength(JSON.stringify({ figures, style })) <= maxBytes;
     if (a.saved && !canReuse) throw new Error('수정된 설계도가 너무 큽니다. open_figure_spec으로 수정하세요.');
     if ((a.linked || a.climate || a.edit) && !canReuse) throw new Error('시안이 너무 큽니다. 지역 수를 줄여 다시 만드세요.');
     const audit = auditFigureData(figures, {}, project);
+    if(paper) audit.print={paper,pages:drawings.length};
     if (list.length && (savedIndex !== undefined || allFiguresShown) && canReuse) {
       const layoutChecked = allFiguresShown && compareIndex < 0;
       const passedAudit = layoutChecked && !audit.issueCount ? audit : undefined;
-      const id = previews.put({ figures, style, st, compareIndex, layoutChecked, passedAudit },
+      const id = previews.put({ figures, style, st, paper, compareIndex, layoutChecked, passedAudit },
         passedAudit && cacheable(drawings) ? drawings : undefined);
       how += '\npreviewId: ' + id + '\nmake_figures에 figures 대신 이 ID를 보내세요.';
       if (a.responseMode==='compact' && passedAudit) how='previewId: '+id;

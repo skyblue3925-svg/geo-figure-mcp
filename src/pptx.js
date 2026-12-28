@@ -1,3 +1,4 @@
+import { printPaper } from './print-geometry.js';
 // 장면 → PPTX. 모든 도형은 PowerPoint 도형(자유형·사각형·타원·글상자)으로 들어가고 묶음(그룹)으로 묶인다.
 import { verifyPptx } from './output-audit.js';
 import { zipSync, strToU8 } from 'fflate';
@@ -62,7 +63,8 @@ export function buildPptx(figs, opts = {}) {
 
   const M = 10; // 슬라이드 여백 mm
   const keyW = opts.keyText ? Math.max(...opts.keyText.split('\n').map((l, i) => printWidth(l, i ? 9 : 11) + 3)) : 0;
-  const W = Math.max(...figs.map(f => Math.max(f.w, printWidth(f.title || '', 9) + 1.2)), keyW) + 2 * M, H = Math.max(...figs.map((f) => f.h)) + 2 * M + 8;
+  const paper=printPaper(figs,opts);
+  const W = paper?.w ?? Math.max(...figs.map(f => Math.max(f.w, printWidth(f.title || '', 9) + 1.2)), keyW) + 2 * M, H = paper?.h ?? Math.max(...figs.map((f) => f.h)) + 2 * M + 8;
   const slides = figs.map((f) => {
     id = 2;
     const moved = shift(flattenShapes(f.items), M, M + 8);

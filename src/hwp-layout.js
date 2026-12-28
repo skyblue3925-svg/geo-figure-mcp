@@ -40,8 +40,8 @@ export function hwpLayout(figure) {
     } else if (it.t === 'text') {
       const width = Math.max(hwpTextWidth(it.str, it.size), printWidth(it.str, it.size));
       const tight = it.halo || it.box;
-      const w = tight ? width + 1.6 : width * 1.3 + 3, h = it.size * 0.3528 * 1.45;
-      const dx = tight ? w / 2 - 0.3 : width * 0.46;
+      const w = figure.paper && !tight ? Math.max(5,width+3) : tight ? width + 1.6 : width * 1.3 + 3, h = it.size * 0.3528 * 1.45;
+      const dx = figure.paper && !tight ? width/2 : tight ? w / 2 - 0.3 : width * 0.46;
       const x = it.x - w / 2 + (it.anchor === 'l' ? dx : it.anchor === 'r' ? -dx : 0);
       const y = it.v === 't' ? it.y : it.v === 'b' ? it.y - h : it.y - h / 2;
       add(it, { x, y, w, h });
@@ -50,7 +50,7 @@ export function hwpLayout(figure) {
   }
   // 개체를 두 번 그리지 않고 정수 좌표만 평행 이동한다.
   if (left || top) for (const obj of objects) { obj.X -= left; obj.Y -= top; }
-  return { objects, W: Math.max(unit(figure.w), right - left), H: Math.max(unit(figure.h), bottom - top) };
+  return { objects, originX:left, W: Math.max(unit(figure.w), right - left), H: Math.max(unit(figure.h), bottom - top) };
 }
 // 한글 글꼴(함초롬) 폭 어림 — 잘리지 않게 넉넉히
 export const hwpTextWidth = (str, size) => [...String(str)].reduce((w, ch) => w + (/[ㄱ-힣一-鿿]/.test(ch) ? 1 : /[ ]/.test(ch) ? 0.4 : 0.62), 0) * size * 0.3528;

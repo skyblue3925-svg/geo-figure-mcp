@@ -1,3 +1,4 @@
+import { printPaper } from './print-geometry.js';
 // 생성 직후의 바이트만 검사한다. 사용자 파일이나 외부 경로는 열지 않는다.
 import { labelIssue } from './label-layout.js';
 import { unzipSync } from 'fflate';
@@ -89,15 +90,18 @@ export function verifyHwpx(bytes, figs, opts = {}, layouts = figs.map(hwpLayout)
     require(section && linked, '본문 연결');
     const fonts = new Map();
     parse('Contents/header.xml', (n, a) => { if (n === 'hh:charPr') fonts.set(a.id, a); });
-    const landscape = layouts.some(l => l.W > 59528 - 2 * u(20));
+    const paper=printPaper(figs,opts);
+    const landscape = !paper && layouts.some(l => l.W > 59528 - 2 * u(20));
     const q = opts.question;
     const titles = figs.flatMap(f => [q?.stem ?? f.title ?? '', ...(q?.caption ? [q.caption] : [])]);
     const choices = q ? q.choices.map((s,i) => '①②③④⑤'[i] + ' ' + s) : [];
     const body = [];
-    let page = 0, layout, index, obj, objFlags, item, points, fill, flags, label, reading, table = false, pageSize = false;
+    let breaks = 0, page = 0, layout, index, obj, objFlags, item, points, fill, flags, label, reading, table = false, pageSize = false;
     parse('Contents/section0.xml', (n, a) => {
+      if (paper && n==='hp:p' && a.pageBreak==='1') breaks++;
+      if (paper && n==='hp:margin' && a.header!=null) require(['left','right','top','bottom'].every(k=>+a[k]===u(10)), '시험지 여백');
       if (n === 'hp:pagePr') {
-        pageSize = a.width === '59528' && a.height === '84186' && a.landscape === (landscape ? 'NARROWLY' : 'WIDELY');
+        pageSize = +a.width === (paper?u(paper.w):59528) && +a.height === (paper?u(paper.h):84186) && a.landscape === (landscape ? 'NARROWLY' : 'WIDELY');
       }
       if (n === 'hp:tbl') table = true;
       if (n === 'hp:pic' || n === 'hp:ole') require(false, '예상하지 않은 이미지 개체');
@@ -106,9 +110,10 @@ export function verifyHwpx(bytes, figs, opts = {}, layouts = figs.map(hwpLayout)
         at(++page);
         require(!layout && layouts[page - 1] && a.groupLevel === '0' && a.lock === '0', '그림 묶음');
         layout = layouts[page - 1];
-        require(layout.W <= (landscape ? 84186 : 59528) - 2 * u(20) &&
+        if (paper) require(breaks===page-1 && layout.originX>=-u(4) && layout.W+layout.originX<=u(paper.width+4) && layout.H<=u(paper.height+1), '시험지 쪽 나눔 또는 인쇄 영역');
+        else require(layout.W <= (landscape ? 84186 : 59528) - 2 * u(20) &&
           layout.H <= (landscape ? 59528 : 84186) - 2 * u(15) - u(5) - u(7), '그림이 인쇄 영역을 벗어납니다. 크기를 줄이세요.');
-        const conflict = labelIssue(figs[page-1].items);
+        const conflict = !paper && labelIssue(figs[page-1].items);
         require(!conflict, conflict?.message);
         checkEnclaves(layout.objects, require);
         index = 0;
@@ -132,7 +137,9 @@ export function verifyHwpx(bytes, figs, opts = {}, layouts = figs.map(hwpLayout)
         (obj ? objFlags : flags).add(n);
       }
       if (n === 'hp:pos') {
-        require(a.vertOffset === '0' && a.horzOffset === '0', '그림 위치');
+        if(paper) require(a.vertRelTo==='PAPER' && a.horzRelTo==='PAPER' && a.flowWithText==='0' &&
+          +a.vertOffset===u(18) && +a.horzOffset===u(10)+layout.originX, '인쇄 위치');
+        else require(a.vertOffset === '0' && a.horzOffset === '0', '그림 위치');
         flags.add(n);
       }
       if (n === 'hc:scaMatrix' || n === 'hc:rotMatrix' || n === 'hc:transMatrix') {
@@ -145,7 +152,7 @@ export function verifyHwpx(bytes, figs, opts = {}, layouts = figs.map(hwpLayout)
       if (n === 'hp:curSz') require(a.width === '0' && a.height === '0', '도형 배율');
       if (!obj) return;
       if (n === 'hp:drawText') {
-        require(item.t === 'text' && +a.lastWidth === obj.W && obj.W >= u(printWidth(item.str,item.size)), '글상자 잘림');
+        require(item.t === 'text' && +a.lastWidth === obj.W && obj.W >= u(printWidth(item.str,item.size)+(paper?1.55:0)), '글상자 잘림');
         objFlags.add(n);
       }
       if (n === 'hp:textMargin') {
@@ -255,8 +262,9 @@ export function verifyPptx(bytes, figs, opts = {}) {
     const rel = new Map();
     parse('ppt/_rels/presentation.xml.rels', (n,a) => { if (n === 'Relationship') rel.set(a.Id, a.Target); });
     const keyW = key.map((l,i) => printWidth(l, i ? 9 : 11) + 3);
-    const W = e(20 + Math.max(0, ...keyW, ...figs.map(f => Math.max(f.w, printWidth(f.title || '',9) + 1.2))));
-    const H = e(Math.max(28 + Math.max(...figs.map(f => f.h)), opts.keyText ? key.length * 5 + 20 : 0));
+    const paper=printPaper(figs,opts);
+    const W = paper ? e(paper.w) : e(20 + Math.max(0, ...keyW, ...figs.map(f => Math.max(f.w, printWidth(f.title || '',9) + 1.2))));
+    const H = paper ? e(paper.h) : e(Math.max(28 + Math.max(...figs.map(f => f.h)), opts.keyText ? key.length * 5 + 20 : 0));
     let slides = 0, size = false;
     parse('ppt/presentation.xml', (n,a) => {
       if (n === 'p:sldId') require(rel.get(a['r:id']) === 'slides/slide' + (++slides) + '.xml', '슬라이드 연결 또는 순서');
@@ -268,7 +276,7 @@ export function verifyPptx(bytes, figs, opts = {}) {
       const fig = figs[page - 1];
       const text = (str, y, size) => ({ t: 'text', x: 10, y, size, str, anchor: 'l', v: 't' });
       const items = fig ? shift(flattenShapes(fig.items), 10, 18) : [];
-      const conflict = fig && labelIssue(items);
+      const conflict = !paper && fig && labelIssue(items);
       require(!conflict, conflict?.message);
       const shapes = fig ? [text(fig.title || '', 10, 9), ...items] : key.map((s,i) => text(s, 10 + i*5, i ? 9 : 11));
       const group = items.length > 1 ? bounds(items) : null;

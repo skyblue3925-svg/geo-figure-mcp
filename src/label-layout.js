@@ -28,10 +28,10 @@ function tooClose(a,b) {
   return {code:'overlappingPoints', message:`점 겹침 · ${a.label} / ${b.label} · 범위를 좁히거나 확대도를 사용하세요.`};
 }
 
-export function pointLayout(points, maxZoom=1) {
+export function pointLayout(points, maxZoom=1, minRadius=0.42, gapMM=clearance) {
   const sorted = [...points].sort((a,b)=>a.x-b.x);
   const radius = Math.max(0,...points.map(p=>p.r));
-  const minScale = Math.max(0,...points.map(p=>Math.min(1,0.42/p.r)));
+  const minScale = Math.max(0,...points.map(p=>Math.min(1,minRadius/p.r)));
   let zoom=1, scale=1;
   const close=[];
   for (let i=0;i<sorted.length;i++) {
@@ -40,7 +40,7 @@ export function pointLayout(points, maxZoom=1) {
       const b=sorted[j];
       if (b.x-a.x > 2*radius+1) break;
       const d=Math.hypot(a.x-b.x,a.y-b.y);
-      const gap=clearance+((a.stroke||0)+(b.stroke||0))/2;
+      const gap=gapMM+((a.stroke||0)+(b.stroke||0))/2;
       const sum=a.r+b.r;
       if(d>=sum+gap) continue;
       const need=(minScale*sum+gap)/d;
