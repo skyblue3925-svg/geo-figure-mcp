@@ -11,10 +11,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { createServer } from './tools.js';
-import { BATCH_TOOL, MAX_QUESTIONS } from './batch-question.js';
-import { createReferences } from './references.js';
+import {startQueue} from './http-queue.js';
+import {BATCH_TOOL,MAX_QUESTIONS} from './batch-limits.js';
 
 const PORT = +(process.env.PORT || 8787);
 const PUBLIC_URL = (process.env.PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
@@ -36,18 +34,11 @@ function dailyOver(count) {
 }
 fs.mkdirSync(FILES, { recursive: true });
 
-const references = createReferences(true);
-const publish = {
-  newDir: () => { const d = path.join(FILES, crypto.randomBytes(12).toString('hex')); fs.mkdirSync(d, { recursive: true }); return d; },
-  keepText: KEEP_MIN >= 60 ? `${Math.round(KEEP_MIN / 60)}시간` : `${KEEP_MIN}분`,
-  url: (p) => { const rel = path.relative(FILES, p).split(path.sep); return `${PUBLIC_URL}/files/${rel.map(encodeURIComponent).join('/')}`; },
-};
+const instance=crypto.randomBytes(8).toString('hex');
+const queue=startQueue(new URL('./http-worker.js',import.meta.url),{FILES,PUBLIC_URL,KEEP_MIN});
 
 // 오래된 파일 지우기(5분마다)
 setInterval(() => {
-  references.previews.purge();
-  references.questions.purge();
-  references.datasets.purge();
   for (const d of fs.readdirSync(FILES)) {
     const p = path.join(FILES, d);
     try { if (Date.now() - fs.statSync(p).mtimeMs > KEEP_MS) fs.rmSync(p, { recursive: true, force: true }); } catch {}
@@ -67,13 +58,17 @@ function limited(ip, kind, max, windowMs, count = 1) {
 
 const send = (res, code, body, type = 'application/json; charset=utf-8') => { res.writeHead(code, { 'Content-Type': type, 'Access-Control-Allow-Origin': '*' }); res.end(typeof body === 'string' ? body : JSON.stringify(body)); };
 
-const server = http.createServer(async (req, res) => {
+async function handle(req,res) {
   const url = new URL(req.url, PUBLIC_URL);
   // 프록시 뒤(Render·Cloud Run)에서는 맨 끝 값이 프록시가 붙인 진짜 주소다(앞쪽은 사용자가 꾸밀 수 있음)
   const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').toString().split(',').pop().trim();
   if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS' }); return res.end(); }
 
-  if (url.pathname === '/' || url.pathname === '/health') return send(res, 200, { name: 'geo-figure-mcp', mcp: `${PUBLIC_URL}/mcp`, ok: true });
+  if (url.pathname === '/' || url.pathname === '/health') {
+    const {ready,generation}=queue.status();
+    res.setHeader('Cache-Control','no-store');
+    return send(res,ready?200:503,{name:'geo-figure-mcp',mcp:PUBLIC_URL+'/mcp',ok:ready,instance,worker:generation});
+  }
 
   if (url.pathname.startsWith('/files/') && req.method === 'GET') {
     const rel = url.pathname.slice('/files/'.length).split('/').map(decodeURIComponent);
@@ -83,6 +78,8 @@ const server = http.createServer(async (req, res) => {
     const type = p.endsWith('.pptx') ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation' : p.endsWith('.hwpx') ? 'application/hwp+zip' : p.endsWith('.csv') ? 'text/csv; charset=utf-8' : 'application/octet-stream';
     res.writeHead(200, { 'Content-Type': type, 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(rel[1])}`, 'Access-Control-Allow-Origin': '*' });
     const st = fs.createReadStream(p);
+    st.once('error',()=>res.destroy());
+    res.once('close',()=>st.destroy());
     st.on('end', () => { try { fs.rmSync(p, { force: true }); const d = path.dirname(p); if (!fs.readdirSync(d).length) fs.rmSync(d, { recursive: true, force: true }); } catch {} });
     return st.pipe(res);
   }
@@ -94,6 +91,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (limited(ip, 'all', 60, 60 * 1000)) return send(res, 429, { error: '요청이 너무 많습니다. 1분 뒤 다시 시도하세요.' });
     if (req.method !== 'POST') return send(res, 405, { jsonrpc: '2.0', error: { code: -32000, message: 'POST 만 받습니다(상태 없는 서버).' }, id: null });
+    req.setEncoding('utf8');
     let raw = '';
     for await (const ch of req) { raw += ch; if (raw.length > 2_000_000) return send(res, 413, { error: '요청이 너무 큽니다.' }); }
     let body;
@@ -107,19 +105,35 @@ const server = http.createServer(async (req, res) => {
       }
       return count;
     }, 0);
+    if(queue.full()) {
+      res.setHeader('Retry-After','5');
+      return send(res,429,{error:'작업 대기열이 가득 찼습니다. 잠시 후 다시 요청하세요.'});
+    }
     if (exportCount && limited(ip, 'make', MAKE_PER_HOUR, 3600 * 1000, exportCount)) return send(res, 429, { error: '같은 접속 IP에서는 최근 1시간에 ' + MAKE_PER_HOUR + '번까지 파일을 만들 수 있습니다.' });
     if (exportCount && dailyOver(exportCount)) return send(res, 429, { error: '오늘 서버 전체 사용량을 다 썼습니다. 내일 다시 쓰거나 내 컴퓨터에 설치해 쓰세요.' });
     try {
-      const mcp = createServer({ remote: true, publish, references });
-      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-      res.on('close', () => { transport.close(); mcp.close(); });
-      await mcp.connect(transport);
-      await transport.handleRequest(req, res, body);
-    } catch (e) {
-      if (!res.headersSent) send(res, 500, { jsonrpc: '2.0', error: { code: -32603, message: String(e.message || e) }, id: null });
+      // The SDK only needs protocol headers. Do not forward the URL token or bearer header.
+      const headers={};
+      for(const name of ['accept','content-type','mcp-protocol-version','mcp-session-id','last-event-id']) {
+        if(req.headers[name]) headers[name]=req.headers[name];
+      }
+      const reply=await queue.dispatch({headers,body},()=>res.destroyed);
+      if(res.destroyed || !reply) return;
+      if(!reply.data) return send(res,500,{error:'도구 실행 오류'});
+      res.writeHead(reply.status,reply.headers);
+      res.end(new Uint8Array(reply.data));
+    } catch(e) {
+      if(!res.destroyed && !res.headersSent) send(res,e.status||500,{error:e.status?e.message:'도구 실행 오류'});
     }
     return;
   }
   send(res, 404, { error: 'not found' });
+}
+const server=http.createServer((req,res)=>{
+  handle(req,res).catch(()=>{
+    if (res.destroyed) return;
+    if (res.headersSent) return res.destroy();
+    send(res,400,{error:'요청 형식을 확인하세요.'});
+  });
 });
 server.listen(PORT, () => console.log(`geo-figure-mcp 원격 서버: ${PUBLIC_URL}/mcp  (파일 ${FILES})`));

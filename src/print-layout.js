@@ -1,10 +1,29 @@
+import {requestMaps} from './maps.js';
 import {makeFigure} from './build.js';
 import {S, flattenShapes, shift, printWidth} from './scene.js';
 import {sheetSize, ink, checkSheet} from './print-geometry.js';
 
+// Data audit and drawing must use the same map at its final physical size.
+// Cache only within this call. A change of format gets a new projection.
+export function figureProject(style,paper) {
+  const project=requestMaps(style);
+  if (!paper) return project;
+  const {col}=sheetSize(paper);
+  const fitted=new WeakMap();
+  return map=>{
+    if (!fitted.has(map)) {
+      const resized=fitPart({map},col,style).map;
+      fitted.set(map,resized);
+    }
+    return project(fitted.get(map));
+  };
+}
+
 function fitPart(p,max,style) {
   if (p.map) {
-    const m=p.map, width=Math.min(m.width || style.width, max-(m.region==='world'?10:3));
+    const m=p.map;
+    if (m.width!=null && !(Number.isFinite(m.width) && m.width>0)) throw new Error('지도 너비를 확인하세요.');
+    const width=Math.min(m.width || style.width, max-(m.region==='world'?10:3));
     if (width===m.width) return p;
     const height = m.height && m.width ? m.height*width/m.width : m.height;
     return {...p,map:{...m,width,height}};
@@ -34,7 +53,8 @@ function wrap(str,size,width) {
 async function prepare(spec,index,st,col,project) {
   const parts=spec.parts || [spec];
   const style={...st, size:Math.max(st.size,8), small:Math.max(st.small,7), printColumn:true};
-  const adjusted=parts.map(p=>fitPart(p,col,style));
+  const useProject=project && style.size===st.size && style.small===st.small;
+  const adjusted=parts.map(p=>useProject && p.map && p.map.type!=='contour' ? p : fitPart(p,col,style));
   const draft={...spec,layout:'column',parts:adjusted};
   const render=async s=> {
     const fig=await makeFigure(draft,s,s.size===st.size && s.small===st.small?project:undefined);

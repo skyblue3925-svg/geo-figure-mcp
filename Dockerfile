@@ -7,7 +7,7 @@ RUN npm ci --omit=dev
 COPY src ./src
 COPY data ./data
 COPY templates ./templates
-ENV PORT=8080
+ENV PORT=8080 MALLOC_ARENA_MAX=2
 EXPOSE 8080
 CMD ["/bin/sh", "-c", "\
 if command -v gs >/dev/null 2>&1; then \

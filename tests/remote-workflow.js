@@ -1,5 +1,6 @@
 // 원격 도구를 실제 HTTP로 호출한다. 외부 조회나 실제 운영 토큰을 사용하지 않는다.
 // node tests/remote-workflow.js
+import {checkResponsiveness} from './remote-health.js';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -133,6 +134,7 @@ try {
   }
   assert.ok(reachable, 'HTTP 서버에 연결하지 못했습니다.\n' + log + (connectionError || ''));
 
+  await checkResponsiveness(base,token);
   const refQuery = { ...query, asReference: true };
   const refText = readText('find_data', await call('find_data', refQuery));
   const ref = JSON.parse(refText);

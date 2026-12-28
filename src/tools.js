@@ -1,4 +1,4 @@
-import { printSheets, printPreviews } from './print-layout.js';
+import { printSheets, printPreviews, figureProject } from './print-layout.js';
 import { auditFigureData, auditObservations, requireCleanFigureData } from './figure-audit.js';
 import { BATCH_TOOL, batchItems, exportCheckedBatch, questionDocument, questionTypes } from './batch-question.js';
 // geo-figure-mcp 도구 정의 — 로컬(stdio)·원격(HTTP) 공용. createServer({ remote, publish }) 로 만든다.
@@ -11,7 +11,7 @@ import { makeLinkedFigure, makeClimateFigure, relabelFigure, figureAnswerKey } f
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { SOURCES, findData, transform, round, assignLabels, suggestRegions, examSpots, kosisSearch, kosisItems, setKosisKey, bundleList, withKosisKey } from './data.js';
-import { listRegions, requestMaps } from './maps.js';
+import { listRegions } from './maps.js';
 import { makeFigure, exportFigures, loadStyle, saveStyle } from './build.js';
 import { buildHwpx } from './hwpx.js';
 import { renderPng } from './svg.js';
@@ -198,8 +198,8 @@ function cacheable(drawings) {
     if(item.items) item.items.forEach(count);
   }
   for(const drawing of drawings) drawing.items.forEach(count);
-  // Keep the remote cache bounded. Local print batches can reuse all 24 drawings.
-  return cost<=(!remote && drawings[0]?.paper ? 200000 : 100000);
+  // One validated 12-map print batch fits the remote scene budget.
+  return cost<=(drawings[0]?.paper ? 200000 : 100000);
 }
 const ok = (obj) => ({ content: [{ type: 'text', text: typeof obj === 'string' ? obj : JSON.stringify(obj) }] });
 const fail = (e) => ({ isError: true, content: [{ type: 'text', text: '오류: ' + (e.message || e) }] });
@@ -352,7 +352,7 @@ server.tool('check_figure', '행정구역·점·기호·선·글자 겹침·범�
   };
   if (preview?.passedAudit && paper===preview.paper) return result(preview.passedAudit);
   const st = preview?.st ?? loadStyle();
-  const project = requestMaps(st);
+  const project = figureProject(st,paper);
   const audit = auditFigureData(specs ?? [], observations, project);
   if (paper) {
     if (!audit.issueCount) try {
@@ -486,7 +486,7 @@ server.tool('make_figures', '그림 명세로 PPTX·HWPX 파일을 만든다. �
   if (remote && figures.length > 12) throw new Error('한 번에 그림은 12장까지 만들 수 있습니다.');
   if(a.paper && (question || a.appendTable)) throw new Error('2단 인쇄는 그림용입니다. 문항과 부록은 별도 저장하세요.');
   st ??= { ...loadStyle(), ...style };
-  const project = requestMaps(st);
+  const project = figureProject(st,a.paper);
   if (!prepared) requireCleanFigureData(figures, project);
   const safe = String(a.name || '지리자료').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60);
   if (a.questionPack) {
@@ -586,7 +586,7 @@ server.tool('preview_figures', '파일을 만들기 전 PNG 시안을 보여 준
     const list = savedIndex !== undefined ? [caption(figures[savedIndex], savedIndex)] : compareIndex >= 0
       ? Object.entries(LABEL_NAMES).map(([label, cap]) => ({ cap, spec: withLabelStyle(figures[compareIndex], label) }))
       : figures.slice(0, 6).map(caption);
-    const project = requestMaps(st);
+    const project = figureProject(st,paper);
     if(paper && (a.compareLabelStyles || (remote && figures.length>12))) throw new Error('2단은 기호 비교를 끄고 원격에서는 그림 12장 이내로 지정하세요.');
     const drawings=paper ? await printSheets(figures,st,paper,project) : [];
     if(paper) {

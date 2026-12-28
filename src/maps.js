@@ -16,8 +16,9 @@ const KEEP = { original: 1, high: 0.5, mid: 0.18, low: 0.05 };
 function topo(file, detail) {
   const k = `${file}|${detail}`;
   if (cache[k]) return cache[k];
-  let t = structuredClone(load(file));
   const keep = KEEP[detail] ?? KEEP.mid;
+  if (keep===1) return load(file);
+  let t = structuredClone(load(file));
   if (keep < 1) { t = presimplify(t); t = simplify(t, quantile(t, keep)); }
   return (cache[k] = t);
 }
@@ -66,6 +67,9 @@ function segDist([px, py], r) {
   let m = Infinity;
   for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
     const [ax, ay] = r[j], [bx, by] = r[i], dx = bx - ax, dy = by - ay;
+    // A segment farther away on either axis cannot improve the current distance.
+    if ((ax<px-m && bx<px-m) || (ax>px+m && bx>px+m) ||
+        (ay<py-m && by<py-m) || (ay>py+m && by>py+m)) continue;
     const t = dx || dy ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy))) : 0;
     m = Math.min(m, Math.hypot(px - ax - t * dx, py - ay - t * dy));
   }

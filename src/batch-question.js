@@ -9,8 +9,8 @@ import { checkClimateQuestion, climateChoices } from './climate-question.js';
 import { checkRegionalQuestion, regionalChoices } from './regional-question.js';
 import { checkChartQuestion, chartChoices } from './chart-question.js';
 
-export const BATCH_TOOL = 'check_questions_batch';
-export const MAX_QUESTIONS = 12;
+import {BATCH_TOOL,MAX_QUESTIONS} from './batch-limits.js';
+export {BATCH_TOOL,MAX_QUESTIONS};
 export const questionTypes = {
   climate: { name: 'check_climate_question', schema: climateChoices, check: checkClimateQuestion },
   regional: { name: 'check_regional_question', schema: regionalChoices, check: checkRegionalQuestion },

@@ -2,9 +2,9 @@ import { randomBytes } from 'node:crypto';
 
 // The remote process serves independent MCP requests. Possession of an unlisted,
 // random handle grants access to one entry, even when teachers share a login URL.
-export function referenceStore(limit, idBytes, now = Date.now) {
+export function referenceStore(limit, idBytes, now = Date.now, sceneLimit = 2) {
   const entries = new Map();
-  // ID의 유효 기간과 함께 폐기한다. 무거운 장면은 가장 최근 두 시안만 유지한다.
+  // ID의 유효 기간과 함께 폐기한다. 큰 장면은 원격에서 한 건, 로컬에서 두 건만 유지한다.
   const drawings = new Map();
   function drop(id) {
     entries.delete(id);
@@ -25,7 +25,7 @@ export function referenceStore(limit, idBytes, now = Date.now) {
       const id = randomBytes(idBytes).toString('hex');
       entries.set(id, { value, expires: now() + ttl });
       if (prepared) {
-        if (drawings.size >= 2) drawings.delete(drawings.keys().next().value);
+        if (drawings.size >= sceneLimit) drawings.delete(drawings.keys().next().value);
         drawings.set(id,prepared);
       }
       return id;
@@ -43,7 +43,7 @@ export function referenceStore(limit, idBytes, now = Date.now) {
 
 export function createReferences(remote = false) {
   return {
-    previews: referenceStore(remote ? 128 : 16, remote ? 24 : 8),
+    previews: referenceStore(remote ? 128 : 16, remote ? 24 : 8, Date.now, remote ? 1 : 2),
     questions: referenceStore(remote ? 128 : 16, remote ? 24 : 8),
     datasets: referenceStore(remote ? 64 : 8, 24),
   };
